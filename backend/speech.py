@@ -1,0 +1,140 @@
+from common import *
+import urllib.request
+from cues import parse, legacy_lines
+
+
+def config(port):
+    with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/config", timeout=4) as r:
+        return json.load(r)
+
+
+def target(o):
+    v = o["version"]
+    from_config = {"v2": "v2", "v1": "v1"}
+    return o.get("sovits") or f"不训练直接推{v}底模！", o.get(
+        "gpt"
+    ) or "不训练直接推" + from_config.get(v, "v3") + "底模！"
+
+
+def generate(o):
+    plan = None if o.get("loadOnly") else parse(o["text"], o["speed"])
+    if plan and o.get("freeze"):
+        raise ValueError("使用停顿或局部语速时，请先关闭复用上次语义")
+    from gradio_client import Client, handle_file
+
+    start = time.monotonic()
+    c = Client(
+        "http://127.0.0.1:" + str(int(o["port"])),
+        verbose=False,
+        download_files=str(CACHE / "result"),
+    )
+    fast = any(x["api_name"] == "inference" for x in c.config["dependencies"])
+    check(fast == bool(o.get("fast")), "当前服务模式不同，请先在设置切换引擎")
+    s, g = target(o)
+    if o.get("switchS"):
+        progress("正在加载 " + o["version"])
+        c.predict(s, "中文", "中文", api_name="/change_sovits_weights")
+    if o.get("switchG"):
+        progress("正在加载 GPT")
+        c.predict(g, api_name="/change_gpt_weights")
+    if o.get("loadOnly"):
+        return dict(loaded=True)
+    voice = o["voice"]
+    ref = voice["path"]
+    check(2.999 <= duration(ref) <= 10.001, "参考音频长度需为 3–10 秒")
+    free = bool(o.get("free")) and o["version"].startswith(("v1", "v2"))
+    check(free or voice["text"].strip(), "请填写参考音频的文本")
+    extras = (
+        [handle_file(x) for x in voice.get("extra", [])]
+        if o["version"].startswith(("v1", "v2"))
+        else None
+    )
+    p = [o["k"], o["p"], o["temp"]]
+    lang = o["lang"]
+    prompt = o.get("refLang") or voice["lang"]
+    steps = o["steps"]
+    parts = [] if plan else legacy_lines(o["text"])
+
+    def render(t, speed, continuous=False):
+        cut = "不切" if continuous else o["cut"]
+        if fast:
+            args = [
+                t,
+                lang,
+                handle_file(ref),
+                extras or None,
+                voice["text"],
+                prompt,
+                *p,
+                cut,
+                o["batchSize"],
+                speed,
+                free,
+                o["bucket"],
+                o["pause"],
+                o["seed"],
+                o["seed"] == -1,
+                o["graph"],
+                o["flash"],
+                o["penalty"],
+                steps,
+                o.get("sr", False),
+                o["cfg"],
+            ]
+            a = c.predict(*args, api_name="/inference")[0]
+        else:
+            args = [
+                handle_file(ref),
+                voice["text"],
+                prompt,
+                t,
+                lang,
+                cut,
+                *p,
+                free,
+                speed,
+                o["freeze"] and len(parts) == 1,
+                extras or None,
+                steps,
+                o.get("sr", False),
+                o["pause"],
+                o["graph"],
+                o["flash"],
+                0.0,
+            ]
+            a = c.predict(*args, api_name="/get_tts_wav")
+        check(a and Path(a).is_file(), "服务没有返回音频")
+        return a
+
+    out = unique(
+        o.get("output") or DATA / "Outputs",
+        time.strftime("%Y%m%d-%H%M%S") + "-" + ident()[:5],
+        "wav",
+    )
+    metadata = {}
+    if plan:
+        from rhythm import compose
+
+        metadata["timing"] = compose(
+            plan,
+            o.get("pauseMode", "natural"),
+            lang,
+            o.get("alignmentDir")
+            or DATA / "Models" / "Audio" / "faster-whisper-large-v3-turbo",
+            CACHE,
+            out,
+            render,
+            progress,
+            o["pause"],
+        )
+    else:
+        check(parts, "请输入配音文案")
+        audio = []
+        for i, t in enumerate(parts):
+            progress(f"正在合成 {i + 1} / {len(parts)}")
+            audio.append(render(t, o["speed"]))
+        if len(audio) > 1:
+            join(audio, out)
+        else:
+            shutil.copyfile(audio[0], out)
+    return dict(**info(out), **metadata, elapsed=round(time.monotonic() - start, 3))

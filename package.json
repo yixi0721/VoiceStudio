@@ -1,0 +1,23 @@
+{
+  "name": "voice-studio",
+  "version": "1.2.1",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "lucide-react": "0.562.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.3",
+    "typescript": "5.9.3",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "resedit": "3.0.2",
+    "prettier": "3.8.1"
+  }
+}

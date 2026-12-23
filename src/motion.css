@@ -1,0 +1,1264 @@
+/* Materials and motion. Keep layout metrics in ui.css. */
+:root {
+  --fast: 125ms;
+  --standard: 185ms;
+  --panelTime: 220ms;
+  --themeTime: 305ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --smooth: cubic-bezier(0.4, 0, 0.2, 1);
+  --press: 0.978;
+  --offset: 6px;
+  --sp1: 4px;
+  --sp2: 8px;
+  --sp3: 12px;
+  --sp4: 16px;
+  --sp5: 20px;
+  --sp6: 24px;
+  --r1: 8px;
+  --r2: 14px;
+  --r3: 20px;
+  --layerGlass: 10;
+  --layerFloat: 20;
+  --frost: rgb(246 248 253/0.9);
+  --rim: #ffffff90;
+  --ambient: 0 14px 46px #19243b20, 0 2px 8px #161f3210;
+  --focus: color-mix(in srgb, var(--accent) 24%, transparent);
+  --shade: 0 5px 18px #29355113;
+  --tint: rgb(249 250 255/0.21);
+  --stroke: #ffffff68;
+  --backdrop: rgb(232 237 248/0.4);
+  --player: rgb(255 255 255/0.43);
+  --surface: rgb(253 253 254/0.968);
+  --wave: #a2a9b6;
+  --muted: #566273;
+  --textAccent: #0062d3;
+}
+:root[data-skin="dark"] {
+  --backdrop: rgb(12 25 24/0.48);
+  --tint: rgb(175 225 211/0.048);
+  --glass: rgb(203 255 242/0.048);
+  --surface: rgb(16 20 24/0.968);
+  --player: rgb(26 45 42/0.53);
+  --frost: rgb(27 36 36/0.91);
+  --rim: #e4fff220;
+  --ambient: 0 18px 55px #0004, 0 3px 10px #0002;
+  --shade: 0 5px 22px #0002;
+  --muted: #afbdbc;
+  --textAccent: var(--accent);
+}
+:root {
+  font-variant-numeric: tabular-nums;
+  view-transition-name: none;
+}
+body,
+button,
+input,
+select,
+textarea,
+time,
+output {
+  font-variant-numeric: tabular-nums;
+}
+h2 {
+  font-weight: 590;
+}
+h3 {
+  font-weight: 580;
+}
+:where(button, input, textarea, select) {
+  border-radius: var(--r1);
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.54;
+}
+button svg {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#shell {
+  isolation: isolate;
+}
+#shell.motion {
+  animation: openWindow 240ms var(--enter);
+  transition:
+    grid-template-columns var(--panelTime) var(--ease),
+    background-color var(--themeTime) var(--smooth),
+    box-shadow var(--themeTime);
+}
+#shell.motion
+  :is(
+    button,
+    main,
+    header,
+    aside,
+    footer,
+    nav,
+    section,
+    input,
+    textarea,
+    select,
+    summary,
+    .track,
+    .field,
+    .segments,
+    .dataRow,
+    .line,
+    .glassPop,
+    .volume > div
+  ) {
+  transition:
+    background-color var(--themeTime) var(--smooth),
+    color var(--themeTime) var(--ease),
+    box-shadow var(--standard) var(--ease),
+    border-color var(--themeTime) var(--ease),
+    opacity var(--standard),
+    scale var(--fast) var(--ease);
+}
+#shell.motion :is(button, summary):hover {
+  transition-duration: var(--fast);
+}
+#shell.motion button:active:not(:disabled, .cutMark) {
+  scale: var(--press);
+}
+#shell.motion .link:active {
+  scale: 0.986;
+}
+#shell.motion .themeSwitch span {
+  display: flex;
+  animation: twist var(--themeTime) var(--enter);
+}
+.motion .wave path {
+  transition: stroke var(--themeTime) var(--smooth);
+}
+.motion main {
+  view-transition-name: workspace;
+}
+::view-transition-group(workspace) {
+  animation: none;
+}
+::view-transition-old(workspace) {
+  animation: fadeAway 145ms var(--ease) both;
+  mix-blend-mode: normal;
+}
+::view-transition-new(workspace) {
+  animation: pageIn 205ms var(--enter) both;
+  mix-blend-mode: normal;
+}
+::view-transition {
+  pointer-events: none;
+}
+@supports not (view-transition-name: workspace) {
+  .motion main {
+    animation: pageIn var(--panelTime) var(--enter);
+  }
+}
+.motion .swap,
+.motion .stepContent,
+.motion .generate button > span:last-child,
+.motion .tiles .box,
+.motion .queue.line {
+  animation: appear var(--standard) var(--enter);
+}
+@keyframes openWindow {
+  from {
+    opacity: 0.24;
+    transform: scale(0.985);
+  }
+}
+@keyframes pageIn {
+  from {
+    opacity: 0.12;
+    transform: translateY(var(--offset));
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+@keyframes twist {
+  from {
+    opacity: 0;
+    transform: rotate(-36deg) scale(0.82);
+  }
+}
+@keyframes zoomIn {
+  from {
+    opacity: 0;
+    scale: 0.976;
+    translate: 0 5px;
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes fadeAway {
+  to {
+    opacity: 0;
+  }
+}
+#shell header .icon {
+  height: 100%;
+}
+#shell header .icon:not(.close):not([title="最小化"]):not([title="最大化"]) {
+  width: 40px !important;
+}
+#shell header .icon:not(.close):hover {
+  background: var(--hover);
+}
+#shell header .icon svg {
+  width: 17px;
+  height: 17px;
+}
+#shell header .icon[title="最大化"] svg {
+  width: 14px;
+  height: 14px;
+}
+.brand,
+.crumb,
+.brand > svg {
+  white-space: nowrap;
+}
+#shell .brand {
+  overflow: clip;
+}
+header .themeSwitch {
+  margin-inline: 4px;
+}
+header {
+  box-shadow: inset 0 1px var(--rim);
+}
+nav {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+}
+nav .scroll {
+  scrollbar-width: thin;
+  margin-right: -11px;
+  padding-right: 3px;
+}
+nav .link,
+nav .group,
+.favorite {
+  position: relative;
+}
+nav .link.selected,
+nav .link.selected:hover {
+  background: none;
+  color: var(--textAccent);
+}
+.navMark {
+  pointer-events: none;
+  background: var(--sel);
+  border-radius: 9px;
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  opacity: 0;
+}
+.motion .navMark:not(.direct) {
+  transition:
+    transform 208ms var(--ease),
+    width var(--standard) var(--ease),
+    height var(--standard) var(--ease),
+    opacity var(--fast),
+    background var(--themeTime);
+}
+.foldGrid {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.foldGrid[inert] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+.foldGrid > div {
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: 1px;
+}
+.expanded .foldGrid {
+  margin: 0 -7px;
+}
+.expanded .foldGrid .link {
+  margin: 1px 0;
+  width: 100%;
+}
+.foldGrid .favorite {
+  margin-right: 0;
+}
+.motion .foldGrid {
+  transition:
+    grid-template-rows var(--panelTime) var(--ease),
+    opacity var(--standard);
+}
+.motion .group {
+  transition:
+    margin var(--panelTime) var(--ease),
+    padding var(--panelTime) var(--ease);
+}
+.motion .arrow {
+  transition: transform var(--standard) var(--ease);
+}
+[aria-expanded="true"] > .arrow,
+details[open] > summary .arrow {
+  transform: rotate(90deg);
+}
+.favorites .favMark {
+  display: none;
+}
+#shell.rail {
+  --left: 68px;
+}
+.rail nav .link {
+  justify-content: center;
+  padding: 0;
+  gap: 0;
+}
+.rail nav .link span,
+.rail .brand span,
+.rail nav .arrow,
+.rail nav .favorite .icon,
+.rail .favorites > .icon {
+  display: none;
+}
+.rail .brand {
+  padding-left: 0;
+  justify-content: center;
+  font-size: 0;
+  gap: 0;
+}
+.rail .favorites .favMark {
+  display: block;
+}
+.rail .favorites > .link {
+  width: 100%;
+}
+.rail .favorite button:first-child {
+  padding: 0;
+  justify-content: center;
+}
+.rail .favorite .avatar {
+  display: block;
+  width: 29px;
+  height: 29px;
+}
+.rail .favorite button > span:last-child {
+  display: none;
+}
+.rail .favorite button {
+  gap: 0;
+}
+.rail .link.sub svg {
+  width: 15px !important;
+  height: 15px !important;
+}
+.rail .expanded .link.sub {
+  color: var(--muted);
+}
+.rail .expanded .link.sub.selected {
+  color: var(--textAccent);
+}
+.rail .group > .link[aria-expanded="true"] {
+  color: var(--textAccent);
+}
+.rail .group.expanded {
+  border-color: transparent;
+}
+#shell.focus {
+  --left: 0px;
+  --right: 0px;
+}
+.focus nav,
+.focus aside {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  overflow: clip;
+}
+.focus .brand {
+  padding: 0;
+  border: none;
+}
+.focus .editor {
+  max-width: 920px;
+  margin: auto;
+  padding-inline: 32px;
+}
+.focus .editor .row {
+  gap: 18px;
+}
+.focus .editor .generate {
+  margin-left: auto;
+}
+#shell.focus header .side-toggle {
+  display: none;
+}
+.motion nav span,
+.motion .brand span {
+  animation: fade var(--standard);
+}
+#shell:not(.motion) *,
+#shell:not(.motion),
+.hidden-window #shell * {
+  animation: none !important;
+  transition: none !important;
+}
+#shell.opaque {
+  --frost: var(--panel);
+}
+.opaque :is(.glassPop, dialog, .banner, dialog::backdrop) {
+  backdrop-filter: none;
+}
+#shell .box {
+  border-radius: var(--r2);
+  box-shadow:
+    inset 0 1px var(--rim),
+    0 2px 7px #00000004;
+}
+#shell .tiles .box:hover {
+  box-shadow:
+    inset 0 1px var(--rim),
+    0 5px 16px #10244112;
+  background-color: color-mix(in srgb, var(--glass), var(--hover) 12%);
+}
+#shell:not(.opaque) main .tiles .box {
+  backdrop-filter: none;
+}
+#shell main .tiles .box {
+  border-color: var(--line);
+}
+aside .box + details {
+  border-radius: 13px;
+}
+summary {
+  cursor: pointer;
+}
+.motion details::details-content {
+  interpolate-size: allow-keywords;
+  height: 0;
+  overflow: clip;
+  opacity: 0;
+  transition:
+    height var(--panelTime) var(--ease),
+    opacity var(--standard),
+    content-visibility var(--panelTime) allow-discrete;
+}
+.motion details[open]::details-content {
+  height: auto;
+  opacity: 1;
+}
+:where(input, textarea, select):not(
+    [type="range"],
+    [type="checkbox"]
+  ):focus-visible,
+.found {
+  outline: 0;
+  box-shadow: 0 0 0 3px var(--focus) !important;
+}
+.editor textarea:focus-visible {
+  outline: none;
+  box-shadow: none !important;
+}
+#shell .editor textarea {
+  max-width: 100%;
+}
+button:focus-visible,
+.wave:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.field.check:not(.steps .field) input[type="checkbox"] {
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  border-radius: 20px;
+  background: var(--track);
+  padding: 2px;
+  display: grid;
+  align-items: center;
+}
+.field.check:not(.steps .field) input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+.field.check:not(.steps .field) input[type="checkbox"]:before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: white;
+  box-shadow: 0 1px 4px #0003;
+  border-radius: 100%;
+}
+.motion .field.check input:before {
+  transition: transform 190ms cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+.field.check input:checked:before {
+  transform: translateX(14px);
+}
+.precise {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  color: var(--ink);
+}
+#shell .precise input {
+  height: 23px;
+  width: 45px;
+  max-width: 55px;
+  padding: 1px 3px;
+  flex: none;
+  text-align: right;
+}
+#shell .precise button {
+  min-height: 19px;
+  width: 20px;
+  opacity: 0;
+  color: var(--muted);
+}
+#shell .precise button svg {
+  width: 14px;
+  height: 14px;
+}
+#shell .range:is(:focus-within, :hover) .precise button {
+  opacity: 1;
+}
+.range input[type="range"],
+.volume input[type="range"] {
+  height: 18px !important;
+  margin: 0;
+  background: linear-gradient(
+      to right,
+      var(--accent) var(--fill),
+      var(--track) var(--fill)
+    )
+    center/100% 4px no-repeat;
+}
+.range input[type="range"]::-webkit-slider-thumb,
+.volume input::-webkit-slider-thumb {
+  transition: transform var(--fast);
+}
+input[type="range"]:is(:hover, :active)::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+#shell .range {
+  padding: 8px 0;
+  row-gap: 3px;
+}
+#shell .range + .range {
+  padding-top: 4px;
+}
+#shell select,
+::picker(select) {
+  appearance: base-select;
+}
+select::picker-icon {
+  color: var(--muted);
+  font-size: 10px;
+  align-self: center;
+}
+.motion select::picker-icon {
+  transition: rotate var(--standard);
+}
+select:open::picker-icon {
+  rotate: 180deg;
+}
+::picker(select),
+.glassPop,
+dialog,
+.banner {
+  background: var(--frost);
+  backdrop-filter: blur(22px) saturate(125%);
+  border: 1px solid var(--rim);
+  border-radius: var(--r3);
+  box-shadow:
+    inset 0 1px #ffffff0c,
+    var(--ambient);
+  color: var(--ink);
+}
+::picker(select) {
+  padding: 5px;
+  border-radius: 13px;
+  max-height: min(330px, 60vh);
+  min-width: 112px;
+  overflow-y: auto;
+}
+/* Both top-layer pickers have an implicit anchor: the select or popover button. */
+::picker(select),
+.voicePop:popover-open {
+  --menu-edge: 10px;
+  --menu-gap: 5px;
+  --menu-fit: calc(
+    (100vh - anchor-size(height)) / 2 - var(--menu-edge) - var(--menu-gap) - 1px
+  );
+  position: fixed;
+  position-anchor: auto;
+  position-area: none;
+  inset: anchor(bottom) max(var(--menu-edge), anchor(right)) auto
+    var(--menu-edge);
+  margin: var(--menu-gap) 0 var(--menu-edge);
+  justify-self: safe end;
+  align-self: start;
+  width: max-content;
+  max-width: min(440px, 100vw - 2 * var(--menu-edge));
+  transform-origin: var(--menu-origin, right top);
+  position-try-fallbacks:
+    flip-block,
+    --menu-short,
+    --menu-short flip-block,
+    --menu-left,
+    --menu-left flip-block;
+}
+/* When neither side fits the full list, keep the larger half scrollable. */
+@position-try --menu-short {
+  max-height: var(--menu-fit);
+}
+@position-try --menu-left {
+  right: var(--menu-edge);
+  justify-self: start;
+  max-height: min(330px, var(--menu-fit));
+}
+#shell select {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.field select {
+  justify-content: flex-end;
+}
+.field select::picker-icon {
+  margin-left: 8px;
+}
+option {
+  background: none;
+  border-radius: 8px;
+  min-height: 31px;
+  padding: 5px 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: var(--size);
+}
+option::checkmark {
+  color: var(--accent);
+}
+option:hover,
+option:focus-visible {
+  background: var(--sel);
+  outline: 0;
+}
+option:checked {
+  color: var(--textAccent);
+}
+.motion dialog[open] {
+  animation: zoomIn var(--panelTime) var(--enter);
+}
+.motion ::picker(select),
+.motion .voicePop:popover-open {
+  animation: menuIn var(--panelTime) var(--enter);
+}
+@keyframes menuIn {
+  from {
+    opacity: 0;
+    scale: 0.976;
+  }
+}
+dialog::backdrop {
+  background: #070e1b35;
+  backdrop-filter: blur(6px);
+}
+.motion dialog[open]::backdrop {
+  animation: fade var(--standard);
+}
+dialog {
+  max-width: 92vw;
+}
+dialog pre {
+  max-height: 43vh;
+}
+.segments {
+  display: flex;
+  background: var(--hover);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 2px;
+}
+.segments button {
+  flex: 1;
+  min-height: 28px;
+  font-size: 13px;
+  gap: 6px;
+  padding: 0 5px;
+}
+.segments button svg {
+  width: 14px;
+  height: 14px;
+}
+.segments button[aria-pressed="true"] {
+  background: var(--surface);
+  box-shadow: 0 1px 4px #0001;
+  color: var(--textAccent);
+}
+.stepsBar {
+  margin-bottom: 16px;
+}
+.stepContent {
+  min-height: 165px;
+}
+.stepContent .drop {
+  margin-bottom: 12px;
+}
+.quickVoice {
+  width: 180px;
+}
+.voiceTrigger {
+  width: 100%;
+  justify-content: space-between;
+  padding: 0;
+  min-height: 42px;
+  gap: 8px;
+}
+.voiceTrigger .swap {
+  flex: 1;
+  padding-right: 29px;
+}
+.quickVoice .swap {
+  padding: 0;
+}
+.voiceTrigger .swap > span:last-child,
+.voicePick span:not(.avatar) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voiceTrigger:hover {
+  background: none;
+}
+.voicePop:popover-open {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  gap: 12px;
+  min-width: min(344px, 100vw - 2 * var(--menu-edge));
+  overflow: auto;
+}
+.voicePop .segments,
+.voicePop .search,
+.voicePop .addVoice {
+  flex-shrink: 0;
+}
+.voicePop .search input {
+  width: 100%;
+}
+.voicePop .scroll {
+  min-height: 45px;
+}
+.voicePop .row {
+  padding-inline: 4px 8px;
+  gap: 4px;
+  border-radius: 11px;
+  margin-bottom: 3px;
+}
+.voicePop .row.chosen {
+  background: var(--sel);
+}
+#shell .voicePop .listen {
+  position: static;
+}
+#shell .voicePop .avatar {
+  width: 32px;
+  height: 32px;
+}
+.voicePick {
+  flex: 1;
+  justify-content: start;
+  min-height: 46px;
+  padding: 5px;
+}
+.voicePick small {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.voicePick svg,
+.addVoice {
+  color: var(--textAccent);
+}
+.noMatch {
+  text-align: center;
+  padding: 10px;
+}
+.voiceCard > .row:last-child .inline {
+  opacity: 0;
+}
+.motion .voiceCard > .row:last-child .inline {
+  transition: opacity var(--fast);
+}
+.voiceCard:is(:hover, :focus-within) > .row:last-child .inline {
+  opacity: 1;
+}
+.tiles.asList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tiles.asList .voiceCard {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) 26% 19% max-content;
+  align-items: center;
+  padding: 10px 14px;
+}
+.asList .avatar.big {
+  width: 34px;
+  height: 34px;
+}
+.asList .voiceCard .row:first-child .inline > div {
+  min-width: 0;
+}
+.asList .voiceCard b {
+  display: block;
+}
+@media (max-width: 1140px) {
+  .tiles.asList .voiceCard {
+    grid-template-columns: 1fr 24% max-content;
+  }
+  .tiles.asList .voiceCard > small {
+    display: none;
+  }
+}
+#shell footer {
+  border-radius: var(--r3);
+}
+.trackSwitch {
+  position: relative;
+  width: 100%;
+  justify-content: start;
+  padding: 0;
+  text-align: left;
+  overflow: clip;
+}
+.trackSwitch .track {
+  width: 100%;
+}
+.trackSwitch:hover {
+  background: none;
+}
+.trackSwitch .old {
+  position: absolute;
+  inset: 0;
+}
+.motion .trackSwitch .track {
+  animation: fade var(--panelTime);
+}
+.motion .trackSwitch .old {
+  animation: fadeAway var(--panelTime) forwards;
+}
+.motion .cover {
+  transition: scale var(--panelTime) var(--ease);
+  scale: 0.94;
+}
+.motion .playing .cover {
+  scale: 1;
+}
+.play > span {
+  display: flex;
+}
+.motion .play > span {
+  animation: zoomIn 160ms var(--enter);
+}
+.motion .waveInk {
+  animation: fade var(--panelTime);
+}
+.fillWave {
+  clip-path: inset(0 calc(100% - var(--progress)) 0 0);
+}
+.wave {
+  --progress: 0%;
+  user-select: none;
+}
+.wave .needle {
+  pointer-events: none;
+  position: absolute;
+  left: var(--progress);
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--ink);
+  border: none;
+}
+.scrub output {
+  position: absolute;
+  bottom: 100%;
+  translate: -50% 0;
+  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 8px;
+  pointer-events: none;
+  background: var(--panel);
+  box-shadow: var(--shade);
+  opacity: 0;
+}
+.scrub:is(:hover, :active) output {
+  opacity: 1;
+}
+#shell .volume > div {
+  display: block;
+  visibility: hidden;
+  opacity: 0;
+  translate: 0 4px;
+  pointer-events: none;
+  bottom: 27px;
+}
+#shell.motion .volume > div {
+  transition:
+    opacity var(--standard),
+    translate var(--standard),
+    visibility var(--standard);
+}
+#shell .volume:is(:hover, :focus-within) > div {
+  opacity: 1;
+  translate: 0;
+  visibility: visible;
+  pointer-events: auto;
+}
+dialog[aria-label="正在播放"] {
+  width: 560px;
+}
+.expandedPlayer {
+  text-align: center;
+  padding: 8px 20px;
+}
+.expandedPlayer .cover {
+  width: 190px;
+  height: 186px;
+  margin: 12px auto 24px;
+  border-radius: 22px;
+  box-shadow: var(--ambient);
+}
+.expandedPlayer h2 {
+  overflow-wrap: anywhere;
+}
+.expandedPlayer .bigSeek {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 25px 0 18px;
+}
+.expandedPlayer button.play {
+  width: 44px;
+  height: 44px;
+}
+.eq {
+  display: inline-flex;
+  height: 18px;
+  align-items: center;
+  gap: 2px;
+}
+.eq i {
+  display: block;
+  width: 2px;
+  border-radius: 5px;
+  background: currentColor;
+}
+.motion .eq.running i {
+  animation: equalize 0.74s ease-in-out infinite alternate;
+}
+@keyframes equalize {
+  0% {
+    scale: 1 0.36;
+  }
+  50% {
+    scale: 1 1;
+  }
+  100% {
+    scale: 1 0.57;
+  }
+}
+.listen .eq {
+  scale: 0.63;
+}
+button.listening {
+  color: var(--textAccent);
+}
+#shell .generate button.primary:disabled[data-state="generate"],
+#shell .generate button.primary:disabled[data-state="prepare"],
+#shell .generate button.primary:disabled[data-state="load"] {
+  opacity: 1;
+}
+.generate {
+  gap: 5px;
+}
+.generate button {
+  font-size: 14px;
+}
+.motion .banner {
+  animation: toastIn var(--standard) var(--enter);
+}
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+.rail .group button.link {
+  gap: 0;
+}
+.rail .group.favorites {
+  margin: 8px 0 0;
+}
+.rail .favorite button > span:first-child {
+  display: inline-block;
+}
+#shell .field .precise input {
+  background: none;
+}
+[data-skin="dark"] .dataRow.nowPlaying {
+  color: var(--accent);
+}
+#shell .railMark {
+  position: absolute;
+}
+.navMark {
+  overflow: hidden;
+}
+#shell .volume:focus-within > div {
+  display: block;
+}
+#shell .volume input {
+  height: 18px !important;
+  margin: 0;
+}
+#shell .grow {
+  transition: opacity var(--standard);
+}
+#shell .banner {
+  overflow-wrap: anywhere;
+}
+#shell .banner[role="status"] span {
+  max-width: 40vw;
+}
+@media (max-width: 940px) {
+  .stepContent .drop {
+    min-height: 120px;
+  }
+  .dataRow > .inline {
+    gap: 6px;
+  }
+  .dataRow {
+    padding-inline: 6px;
+  }
+}
+
+.banner {
+  font-variant-numeric: tabular-nums;
+  max-width: min(60vw, 570px);
+  z-index: var(--layerFloat);
+  pointer-events: auto;
+}
+.banner button {
+  color: var(--textAccent);
+}
+.find {
+  position: fixed;
+  top: calc(var(--top) + 8px);
+  right: calc(var(--right) + 12px);
+  display: flex;
+  align-items: center;
+  z-index: var(--layerGlass);
+  border-radius: 13px;
+  padding: 5px 9px;
+}
+nav .scroll,
+.scroll,
+main,
+aside {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:where(.scroll, nav .scroll, main, aside):is(
+  :hover,
+  :focus-within,
+  .scrolling
+) {
+  scrollbar-color: color-mix(in srgb, var(--muted) 32%, transparent) transparent;
+}
+nav .scroll:is(:hover, :focus-within, .scrolling) {
+  scrollbar-color: color-mix(in srgb, var(--muted) 26%, transparent) transparent;
+}
+.motion :is(.scroll, main, aside) {
+  transition: scrollbar-color 160ms;
+}
+.trainingPage .actions {
+  margin-top: auto;
+}
+.trainLog {
+  min-height: 42px;
+  overflow: auto;
+}
+.trainLog pre {
+  max-height: 27vh;
+}
+.trainLog summary {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+.dataRow.nowPlaying {
+  background: var(--sel);
+  box-shadow: inset 3px 0 var(--accent);
+  border-radius: 7px;
+}
+.audioTimeline .axis {
+  position: relative;
+  touch-action: none;
+  cursor: crosshair;
+}
+.axis .cutMark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  translate: -50% 0;
+  cursor: ew-resize;
+  width: 12px;
+  padding: 0;
+}
+.cutMark:after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+}
+.cutMark:before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  width: 9px;
+  height: 8px;
+  background: var(--accent);
+  border-radius: 3px;
+}
+.audioTimeline .row {
+  flex-wrap: wrap;
+}
+.audioTimeline .inline {
+  flex-wrap: wrap;
+}
+.timelineViewport {
+  overflow: auto;
+}
+@media (max-width: 1040px) {
+  #shell .side-toggle {
+    display: flex;
+  }
+  #shell.wide .side-toggle {
+    display: none;
+  }
+}
+@media (max-width: 860px) {
+  .rail .link .arrow {
+    display: none;
+  }
+  .quickVoice {
+    width: 118px;
+  }
+  .editor .row {
+    gap: 4px;
+  }
+  .generate button {
+    padding: 0 12px;
+  }
+  .asList .voiceCard > .row:last-child .inline {
+    gap: 0;
+  }
+}
+
+/* Shared by operation confirmations and history removal. */
+dialog.confirmDialog {
+  width: 374px;
+  padding: 18px 22px 21px;
+}
+dialog.confirmDialog h2 {
+  font-size: 17px;
+}
+.confirmSummary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 15px 0 17px;
+}
+.confirmSummary b,
+.confirmSummary small {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.confirmSummary b {
+  font-weight: 550;
+}
+.confirmSummary small {
+  margin-top: 2px;
+}
+.confirmGlyph {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  background: var(--sel);
+  color: var(--textAccent);
+  border-radius: 13px;
+  flex-shrink: 0;
+}
+.confirmGlyph svg {
+  width: 21px;
+  height: 21px;
+}
+.historyRecycle {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  cursor: pointer;
+}
+.historyRecycle > span {
+  flex-shrink: 1;
+}
+.confirmNote {
+  text-wrap: balance;
+  font-size: calc(var(--size) - 1px);
+  color: var(--muted);
+  line-height: 1.65;
+}
+.historyRecycle + .confirmNote {
+  margin-top: 5px;
+}
+.confirmBody .actions {
+  gap: 10px;
+  margin-top: 21px;
+}
+.confirmBody .actions button {
+  min-width: 88px;
+  min-height: 35px;
+  border-radius: 99px;
+  padding: 0 17px;
+}
+.confirmBody .cancelConfirm {
+  background: var(--hover);
+}
+.confirmBody .cancelConfirm:hover {
+  background: var(--line);
+}
+.confirmBody .primary.danger {
+  background: light-dark(#c83239, #ff898d);
+  color: light-dark(white, #3b070d);
+}
+.historyIssue {
+  color: light-dark(#99510c, #f7b876);
+}

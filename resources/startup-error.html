@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>声屿启动失败</title>
+    <link rel="stylesheet" href="../ui.css" />
+    <style>
+      .startup {
+        display: flex;
+        flex-direction: column;
+        position: static;
+        box-sizing: border-box;
+        margin: 0;
+        inset: 0;
+        width: 100%;
+        max-width: none;
+        max-height: none;
+        height: 100%;
+        border: 0;
+        border-radius: 0;
+        background: var(--frost);
+      }
+      .startup > .row {
+        -webkit-app-region: drag;
+        margin-bottom: 0 !important;
+      }
+      .startup button {
+        -webkit-app-region: no-drag;
+      }
+      .startup .confirmBody {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .startup .actions {
+        margin-top: auto;
+      }
+      #message {
+        overflow: auto;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+        user-select: text;
+        margin-bottom: 12px;
+      }
+      .startup .confirmSummary {
+        margin: 14px 0;
+      }
+      .startup .flex {
+        min-width: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <dialog open class="startup confirmDialog" aria-labelledby="failureTitle">
+      <div class="row">
+        <h2 id="failureTitle">声屿启动失败</h2>
+        <button class="icon" aria-label="关闭" data-close>
+          <svg
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+          >
+            <path d="M6 6l12 12M6 18L18 6" />
+          </svg>
+        </button>
+      </div>
+      <div class="confirmBody">
+        <div class="confirmSummary">
+          <div class="confirmGlyph" aria-hidden="true">
+            <svg
+              width="21"
+              height="21"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+            >
+              <path d="M2 10v4M7 6v12M12 2v20M17 7v10M22 10v4" />
+            </svg>
+          </div>
+          <div class="flex">
+            <b>未能打开工作区</b><small>请关闭后重新启动声屿。</small>
+          </div>
+        </div>
+        <p id="message" class="confirmNote"></p>
+        <div class="actions">
+          <button class="primary" data-close autofocus>关闭</button>
+        </div>
+      </div>
+    </dialog>
+    <script src="./startup-error.js"></script>
+  </body>
+</html>

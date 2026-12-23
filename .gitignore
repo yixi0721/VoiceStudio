@@ -1,0 +1,12 @@
+node_modules/
+work/
+dist/
+outputs/
+*.pyc
+__pycache__/
+Data/
+location.json
+.env
+.env.*
+*.log
+

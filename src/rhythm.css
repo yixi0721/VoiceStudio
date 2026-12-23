@@ -1,0 +1,220 @@
+/* Rhythm editor. The highlight sits over native text; pointer and IME stay native. */
+.cueField {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+.cueField > :is(input, textarea) {
+  display: block;
+  width: 100%;
+  margin: 0;
+}
+.editor {
+  container-type: inline-size;
+}
+.editor .cueMulti {
+  flex: 1;
+}
+.editor .cueMulti textarea {
+  height: 100%;
+}
+.stack > .cueMulti {
+  flex-shrink: 0;
+}
+.queue .cueSingle {
+  flex: 1;
+  min-width: 105px;
+}
+.cueSingle input {
+  border: 0;
+}
+.cueEcho {
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: break-word;
+  user-select: none;
+  color: transparent;
+  letter-spacing: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.cueSingle .cueEcho {
+  white-space: pre;
+}
+.cueEcho mark {
+  color: transparent;
+  --tone: var(--accent);
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  border-radius: 4px;
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--tone) 50%, transparent);
+  box-decoration-break: clone;
+}
+.cueEcho mark:is(.speed, .reset) {
+  --tone: light-dark(#7952ce, #b99bf8);
+}
+.cueEcho mark.invalid {
+  --tone: #ec5760;
+}
+.cueTools {
+  gap: 6px;
+}
+.editor .row .cueTools {
+  margin-right: auto;
+}
+.editor .row {
+  flex-wrap: wrap;
+}
+#shell .cueTools button {
+  color: var(--muted);
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+#shell .cueTools button:hover {
+  color: var(--textAccent);
+  background: var(--sel);
+}
+#shell .cueTools svg {
+  width: 16px;
+  height: 16px;
+}
+.editor .row .cueTools {
+  flex-shrink: 0;
+}
+.cueMenu:popover-open {
+  display: flex;
+  gap: 12px;
+  flex-direction: column;
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(283px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  padding: 13px 16px 15px;
+  overflow-y: auto;
+  border-radius: 17px;
+}
+.motion .cueMenu:popover-open {
+  animation: appear var(--standard) var(--ease);
+}
+.cueHeading,
+.cueActions,
+.cueNumber {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.cueHeading {
+  justify-content: space-between;
+}
+.cueHeading strong {
+  font-weight: 600;
+}
+#shell .cueHeading .icon {
+  min-height: 25px;
+  width: 25px;
+  height: 25px;
+}
+.cuePresets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+#shell .cueMenu button {
+  padding: 0 8px;
+  font-size: 13px;
+}
+#shell .cueMenu .cuePresets button {
+  background: var(--hover);
+  min-height: 31px;
+}
+#shell .cueMenu .cuePresets button:is(:hover, [aria-pressed="true"]) {
+  color: var(--textAccent);
+  background: var(--sel);
+}
+.cueNumber {
+  font-size: 13px;
+}
+.cueNumber input {
+  margin-left: auto;
+  width: 85px;
+  text-align: right;
+  padding: 5px 6px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+}
+.cueMenu small {
+  white-space: normal;
+  line-height: 1.5;
+}
+.cueMenu .error {
+  color: light-dark(#ac3030, #ffac92);
+}
+#shell .cueMenu .cueActions button:last-child {
+  margin-left: auto;
+  min-height: 32px;
+  padding-inline: 16px;
+}
+.cueActions svg {
+  height: 15px;
+  width: 15px;
+}
+.cuePreview {
+  max-height: 55vh;
+  overflow-y: auto;
+}
+.cuePreview small {
+  display: block;
+  padding: 7px 0;
+  color: var(--textAccent);
+  font-variant-numeric: tabular-nums;
+}
+.cuePreview div {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  line-height: 1.85;
+}
+.cuePreview div b {
+  min-width: 46px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.cuePreview span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.batchEntry {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.batchEntry > .inline {
+  flex-wrap: wrap;
+}
+.batchEntry .cueTools {
+  margin-right: auto;
+}
+@container (max-width:560px) {
+  .editor .cueTools span {
+    display: none;
+  }
+  .editor .row {
+    gap: 4px;
+  }
+  .editor .cueTools {
+    gap: 0;
+  }
+  .editor .row .generate {
+    margin-left: auto;
+  }
+}
+@media (max-width: 1260px) {
+  .batchEntry .cueTools span {
+    display: none;
+  }
+  .batchEntry .cueTools {
+    gap: 0;
+  }
+}

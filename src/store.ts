@@ -1,0 +1,886 @@
+import { useSyncExternalStore } from "react";
+import { marked, spoken } from "./cues";
+export const bridge = (window as any).studio,
+  call = (op: string, a?: any) => bridge.call(op, a);
+export const uid = () => crypto.randomUUID(),
+  clone = <T>(o: T): T => structuredClone(o),
+  fileName = (f: string) => f?.split(/[\\/]/).pop() || "",
+  sec = (t = 0) =>
+    Math.floor((t || 0) / 60) +
+    ":" +
+    String(Math.floor((t || 0) % 60)).padStart(2, "0");
+export const langs = [
+  "中文",
+  "英文",
+  "日文",
+  "粤语",
+  "韩文",
+  "中英混合",
+  "日英混合",
+  "粤英混合",
+  "韩英混合",
+  "多语种混合",
+  "多语种混合(粤语)",
+];
+export const cuts = [
+  "不切",
+  "凑四句一切",
+  "凑50字一切",
+  "按中文句号。切",
+  "按英文句号.切",
+  "按标点符号切",
+];
+export const versions = [
+  "v5turbo",
+  "v5dev",
+  "v2ProPlus",
+  "v2Pro",
+  "v2",
+  "v4",
+  "v3",
+  "v1",
+];
+export const trainable = ["v2", "v2Pro", "v2ProPlus", "v4"];
+export const title = (v: string) =>
+  ({
+    v5turbo: "V5 Turbo",
+    v5dev: "V5 Dev",
+    v2ProPlus: "V2 ProPlus",
+    v2Pro: "V2 Pro",
+  })[v] || v?.toUpperCase();
+export const initial = {
+  version: "v5turbo",
+  sovits: "",
+  gpt: "",
+  lang: "中文",
+  refLang: "",
+  speed: 1,
+  pause: 0.3,
+  k: 15,
+  p: 1,
+  temp: 1,
+  steps: 4,
+  cfg: 0,
+  cut: cuts[1],
+  graph: true,
+  flash: true,
+  freeze: false,
+  free: false,
+  seed: -1,
+  penalty: 1.35,
+  bucket: true,
+  batchSize: 2,
+  voice: "sys",
+  cache: false,
+  sr: false,
+};
+export const training = {
+  exp: "我的数据集",
+  version: "v2",
+  steps: [true, true, true],
+  half: true,
+  kind: "GPT",
+  batch: 2,
+  epochs: 4,
+  interval: 1,
+  dpo: false,
+  save: true,
+  latest: true,
+  rank: 32,
+  textLR: 0.4,
+  grad: true,
+  lr: 0.01,
+  language: "ZH",
+};
+export const expDefaults = {
+  fmt: "wav",
+  kbps: 192,
+  pattern: "{name}",
+  ch: 0,
+  rate: 0,
+  gain: 0,
+  gap: 0.3,
+  norm: false,
+};
+export const s: any = {
+  page: 0,
+  groups: [false, false, true],
+  voices: [],
+  history: [],
+  queue: [],
+  rows: [],
+  projects: [],
+  draft: "",
+  tts: clone(initial),
+  train: clone(training),
+  models: [],
+  stars: [],
+  media: {
+    ...expDefaults,
+    mode: "HP2_all_vocals",
+    agg: 10,
+    noise: 12,
+    stem: "全部",
+  },
+  slice: {
+    workers: 2,
+    threshold: -34,
+    minLen: 4000,
+    minGap: 300,
+    hop: 10,
+    maxSil: 500,
+    peak: 0.9,
+    alpha: 0.25,
+    points: [],
+    zoom: 1,
+  },
+  asr: {
+    asr: "达摩",
+    language: "zh",
+    device: "cpu",
+    precision: "float32",
+    size: "large-v3-turbo",
+  },
+  inputs: { 4: [], 5: [], 6: [] },
+  results: { 4: [], 5: [], 6: [] },
+  opt: {
+    theme: "light",
+    zoom: 1,
+    size: 14,
+    glass: true,
+    motion: true,
+    followMotion: true,
+    lowPower: false,
+    auto: true,
+    port: 9872,
+    release: true,
+    fmt: "wav",
+    autoAsr: true,
+  },
+  batchText: "",
+};
+export const u: any = {
+  service: {},
+  gpu: [],
+  logs: [],
+  err: "",
+  notice: "",
+  busy: "",
+  active: "",
+  job: "",
+  busyStart: 0,
+  modal: "",
+  qIndex: 0,
+  chosen: [],
+  checks: [],
+  filters: {},
+  cursor: 0,
+  models: [],
+  mainTab: 0,
+  undo: [],
+  redo: [],
+  loss: [],
+  vol: 0.8,
+  playing: false,
+  progress: 0,
+  duration: 0,
+  peaks: {},
+  focus: false,
+  recentPages: {},
+  reduced: false,
+  hidden: false,
+  ready: false,
+  stage: "idle",
+};
+let version = 0,
+  listeners = new Set<() => void>(),
+  saveTimer,
+  noticeTimer;
+export function view() {
+  version++;
+  listeners.forEach((f) => f());
+}
+export function useView() {
+  useSyncExternalStore(
+    (fn) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    () => version,
+  );
+}
+export const save = () => call("save", s);
+export function update() {
+  view();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 180);
+}
+export function set(obj, key, val) {
+  obj[key] = val;
+  update();
+}
+export function toast(t, undo = null) {
+  u.undoAction = undo;
+  u.notice = t;
+  view();
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(
+    () => {
+      u.notice = "";
+      view();
+      u.undoAction = null;
+    },
+    undo ? 5000 : 2550,
+  );
+}
+export function error(e) {
+  const details = String(e?.message || e).replace(
+    /^Error invoking remote method 'studio': (Error: )?/,
+    "",
+  );
+  u.detail = details;
+  u.err = /out of memory|显存不足/i.test(details)
+    ? "显存不足，请降低批大小或释放其他模型"
+    : /ENOENT|not found|不存在/i.test(details)
+      ? "文件或模型未找到，请检查保存位置"
+      : /ECONNREFUSED|fetch failed|connection refused/i.test(details)
+        ? "引擎未连接，请到服务设置重新连接"
+        : details.length < 90 &&
+            /[\u4e00-\u9fa5]/.test(details) &&
+            !details.includes("\n")
+          ? details
+          : "任务未能完成，请检查素材与模型配置";
+  view();
+}
+export function page(n) {
+  if (n === s.page && !u.modal) return;
+  document.dispatchEvent(new Event("studio-leave"));
+  u.recentPages[s.page] = {
+    cursor: u.cursor,
+    query: u.query,
+    checks: u.checks,
+    limit: u.limit,
+  };
+  Object.assign(
+    u,
+    { cursor: 0, query: "", checks: [], limit: 80 },
+    u.recentPages[n] || {},
+  );
+  s.page = n;
+  u.modal = "";
+  u.focus = false;
+  u.side = false;
+  u.find = false;
+  update();
+}
+export function modal(n, a = {}) {
+  const d = document.querySelector<HTMLDialogElement>("dialog[open]");
+  if (!n && d && !u.reduced && !u.hidden && !document.hidden && !u.closing) {
+    const effect = d.animate(
+      [
+        { opacity: 1, transform: "scale(1)" },
+        { opacity: 0, transform: "translateY(4px) scale(.982)" },
+      ],
+      { duration: 145, easing: "ease-out", fill: "forwards" },
+    );
+    u.closing = effect;
+    effect.finished
+      .catch(() => {})
+      .then(() => {
+        u.closing = null;
+        if (d.isConnected) {
+          u.modal = "";
+          view();
+        }
+      });
+    return;
+  }
+  if (!n && u.closing) return;
+  Object.assign(u, a, { modal: n });
+  view();
+}
+export function chooseVoice(v, o = s.tts) {
+  s.recent = [v.id, ...(s.recent || []).filter((x) => x !== v.id)].slice(0, 8);
+  o.voice = v.id;
+  o.refLang = "";
+  if (v.model) {
+    changeVersion(o, v.model);
+    if (!v.text?.trim() && /^v[12]/.test(v.model)) o.free = true;
+  }
+  update();
+}
+export function changeVersion(o, v) {
+  if (v === "v1") {
+    if (/[粤韩]/.test(o.lang)) o.lang = "中文";
+    o.refLang = "";
+  }
+  Object.assign(o, {
+    version: v,
+    sovits: "",
+    gpt: "",
+    steps: v === "v5dev" || v === "v3" ? 32 : v === "v5turbo" ? 4 : 8,
+    cfg: v === "v5dev" ? 1.3 : 0,
+    free: false,
+    freeze: false,
+    sr: false,
+  });
+  update();
+}
+export const choose = (type = "audio", multi = false) =>
+  call("pick", { type, multi });
+export const pick = async (type = "audio") => (await choose(type))[0];
+export async function gpu() {
+  if (document.hidden && u.ready) return;
+  u.gpu = await call("gpu");
+  view();
+}
+export function extraWeights() {
+  return [
+    ...new Set(
+      [...s.models, ...u.models.filter((m) => m.origin === "微调")].map(
+        (x) => x.path,
+      ),
+    ),
+  ];
+}
+export async function service(action = "probe", token?: string) {
+  if (action === "probe" && (u.engineAction || u.service.phase)) return;
+  if (action !== "probe") {
+    if (u.engineAction || u.service.phase) throw Error("请等待当前操作完成");
+    u.engineAction = action;
+    u.modelWarning = "";
+    view();
+  }
+  try {
+    if (action !== "probe") await save();
+    const result = await call("service", {
+      action,
+      token,
+      fast: s.opt.fast,
+      extra: action === "start" || action === "restart" ? extraWeights() : [],
+    });
+    if (action !== "probe" || (!u.engineAction && !u.service.phase))
+      u.service = result;
+  } finally {
+    if (action !== "probe") u.engineAction = "";
+    view();
+  }
+}
+export async function task(o, label, fn?, retry?: () => unknown) {
+  if (u.busy || u.engineAction || u.service.phase) {
+    toast("请等待当前任务结束");
+    return;
+  }
+  u.err = "";
+  if (o.op === "tts" && !o.loadOnly && !u.running) {
+    u.stage = "prepare";
+    clearTimeout(u.stageTimer);
+  }
+  u.busy = label;
+  u.job = o.op;
+  u.progressText = "";
+  u.busyStart = Date.now();
+  u.retry = retry ?? (() => task(o, label, fn));
+  u.cancelled = false;
+  view();
+  try {
+    await save();
+    if (["format", "train"].includes(o.op) || (o.op === "tts" && o.loadOnly)) {
+      u.gpu = await call("gpu");
+      if (!u.gpu[0]) throw Error("未检测到 NVIDIA 显卡，请检查显卡驱动后重试");
+      if (+u.gpu[2] - +u.gpu[1] < 1000)
+        toast("可用显存不足 1 GB，请关注显存占用");
+    }
+    if (u.cancelled) return;
+    const result = await call("run", o);
+    if (u.cancelled) return;
+    await fn?.(result);
+    u.retry = null;
+    return result;
+  } catch (e) {
+    if (!u.cancelled) error(e);
+    else toast("已取消");
+  } finally {
+    if (o.op === "tts" && !o.loadOnly && !u.running) {
+      u.stage = u.cancelled ? "cancel" : u.err ? "failure" : "success";
+      if (u.stage !== "failure")
+        u.stageTimer = setTimeout(() => {
+          u.stage = "idle";
+          view();
+        }, 1400);
+    }
+    u.busy = "";
+    u.progressText = "";
+    u.job = "";
+    update();
+  }
+}
+export function cancel() {
+  if (u.service.phase === "restoring" || u.cancelled) return;
+  u.cancelled = true;
+  u.abort = true;
+  u.paused = false;
+  u.progressText = "正在取消";
+  call("cancel");
+  view();
+}
+export async function refresh() {
+  await save();
+  u.models = await call("run", { op: "models" });
+  view();
+}
+export const voices = (o = s.tts) => s.voices.find((x) => x.id === o.voice);
+export const audio = new Audio();
+audio.hidden = true;
+document.body.append(audio);
+let playingUrl = "",
+  context: AudioContext;
+export function blob(b, f) {
+  const ext = f.split(".").pop().toLowerCase();
+  return URL.createObjectURL(
+    new Blob([b], {
+      type:
+        {
+          mp3: "audio/mpeg",
+          m4a: "audio/mp4",
+          png: "image/png",
+          jpg: "image/jpeg",
+          jpeg: "image/jpeg",
+          webp: "image/webp",
+        }[ext] || "audio/" + ext,
+    }),
+  );
+}
+const pending = new Map();
+let meter: Worker;
+let jobs = new Map();
+function summarize(buffer: AudioBuffer): Promise<any> {
+  if (!meter) {
+    meter = new Worker("samples.js");
+    meter.onmessage = (e) => {
+      const { key, ...result } = e.data;
+      jobs.get(key)?.resolve(result);
+      jobs.delete(key);
+    };
+    meter.onerror = () => {
+      for (const job of jobs.values()) job.reject(Error("波形读取失败"));
+      jobs.clear();
+      meter.terminate();
+      meter = null;
+    };
+  }
+  const key = uid(),
+    samples = buffer.getChannelData(0);
+  return new Promise((resolve, reject) => {
+    jobs.set(key, { resolve, reject });
+    meter.postMessage({ samples, key, duration: buffer.duration }, [
+      samples.buffer,
+    ]);
+  });
+}
+export async function peaks(path, bytes?) {
+  if (!path || u.peaks[path]) return u.peaks[path];
+  if (pending.has(path)) return pending.get(path);
+  let promise = (async () => {
+    context ??= new AudioContext();
+    const b = bytes || (await call("bytes", path));
+    const a = await context.decodeAudioData(
+      b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength),
+    );
+    const result = await summarize(a);
+    if (Object.keys(u.peaks).length > 128) {
+      const stale = Object.keys(u.peaks).find(
+        (k) =>
+          k !== u.track?.path &&
+          !Array.from(document.querySelectorAll<HTMLElement>(".wave")).some(
+            (el) => el.dataset.src === k,
+          ),
+      );
+      if (stale) delete u.peaks[stale];
+    }
+    if (pending.get(path) === promise) u.peaks[path] = result;
+    view();
+    return result;
+  })();
+  pending.set(path, promise);
+  try {
+    return await promise;
+  } finally {
+    if (pending.get(path) === promise) pending.delete(path);
+  }
+}
+let seq = 0,
+  loadingPath = "",
+  endTime = 0;
+export const historyIssues = new Map<string, string>();
+const isWork = (item) =>
+  !!item &&
+  (!!item.signature || s.history.some((row) => row.path === item.path));
+
+export function releaseHistoryAudio(paths: Set<string>) {
+  for (const path of paths) {
+    delete u.peaks[path];
+    pending.delete(path);
+  }
+  if (paths.has(loadingPath)) {
+    seq++;
+    loadingPath = "";
+  }
+  if (paths.has(s.last?.path)) s.last = null;
+  if (!paths.has(u.track?.path)) return;
+  void call("watchPlayback", null);
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  if (playingUrl) URL.revokeObjectURL(playingUrl);
+  playingUrl = "";
+  endTime = 0;
+  cancelAnimationFrame(frame);
+  frame = 0;
+  u.track = null;
+  u.playing = false;
+  u.duration = u.progress = 0;
+  if (["正在播放", "播放选项"].includes(u.modal)) u.modal = "";
+}
+
+export async function checkHistoryFiles(paths: string[], forRemoval = false) {
+  const unique = [...new Set(paths)];
+  const result = new Map<string, string>();
+  if (!unique.length) return result;
+  if (forRemoval) await save();
+  const states: string[] = await call(
+    forRemoval ? "historyRemovalFiles" : "historyFiles",
+    unique,
+  );
+  let changed = false;
+  const absent = new Set<string>();
+  unique.forEach((file, i) => {
+    const state = states[i];
+    result.set(file, state);
+    const issue =
+      state === "missing"
+        ? "文件缺失"
+        : state === "unavailable"
+          ? "文件不可用"
+          : "";
+    if (issue) absent.add(file);
+    if ((historyIssues.get(file) || "") === issue) return;
+    changed = true;
+    if (issue) historyIssues.set(file, issue);
+    else historyIssues.delete(file);
+  });
+  const wasLoaded = absent.has(u.track?.path) || absent.has(s.last?.path);
+  if (absent.size) releaseHistoryAudio(absent);
+  if (wasLoaded) update();
+  else if (changed) view();
+  return result;
+}
+
+export async function play(item, autoplay = true, start = 0, end = 0) {
+  if (!item?.path) return;
+  const id = ++seq;
+  loadingPath = item.path;
+  audio.pause();
+  let b;
+  try {
+    b = await call("bytes", item.path);
+  } catch (e) {
+    if (id !== seq) return;
+    if (isWork(item)) {
+      await checkHistoryFiles([item.path]);
+      const issue = historyIssues.get(item.path);
+      if (issue) {
+        if (autoplay) toast(issue + "，可以重新生成配音");
+        return;
+      }
+    }
+    throw e;
+  } finally {
+    if (id === seq) loadingPath = "";
+  }
+  if (id !== seq) return;
+  historyIssues.delete(item.path);
+  void call("watchPlayback", isWork(item) ? item.path : null);
+  if (playingUrl) URL.revokeObjectURL(playingUrl);
+  playingUrl = blob(b, item.path);
+  audio.src = playingUrl;
+  audio.volume = u.vol;
+  audio.currentTime = start;
+  endTime = end;
+  u.track = item;
+  s.last = item;
+  u.progress = start;
+  u.duration = item.duration || 0;
+  update();
+  peaks(item.path, b).catch(() => {});
+  if (autoplay) {
+    try {
+      await audio.play();
+    } catch (e) {
+      if (u.track === item && seq === id && e.name !== "AbortError") throw e;
+    }
+  }
+}
+export async function toggle() {
+  const item = u.track;
+  if (!item) return;
+  if (audio.paused) {
+    if (isWork(item)) {
+      const id = seq;
+      await checkHistoryFiles([item.path]);
+      if (id !== seq || u.track !== item || !audio.paused) return;
+    }
+    endTime = 0;
+    audio.play().catch(error);
+  } else audio.pause();
+}
+let frame = 0,
+  lastDraw = 0;
+export function syncPlayer() {
+  const t = audio.currentTime,
+    percent = 100 * Math.min(1, t / (u.duration || 1));
+  u.progress = t;
+  for (const el of document.querySelectorAll<HTMLElement>("[data-progress]")) {
+    el.style.setProperty("--progress", percent + "%");
+    el.setAttribute("aria-valuenow", t.toFixed(1));
+  }
+  for (const el of document.querySelectorAll("[data-clock]"))
+    if (el.textContent !== sec(t)) el.textContent = sec(t);
+}
+function draw(t = 0) {
+  frame = 0;
+  if (document.hidden || u.hidden) return;
+  if (endTime && audio.currentTime >= endTime) {
+    audio.pause();
+    endTime = 0;
+  }
+  if (!s.opt.lowPower || t - lastDraw > 48) {
+    syncPlayer();
+    lastDraw = t;
+  }
+  if (!audio.paused) frame = requestAnimationFrame(draw);
+}
+export function playbackState() {
+  cancelAnimationFrame(frame);
+  frame = 0;
+  if (!document.hidden && !u.hidden) {
+    syncPlayer();
+    if (!audio.paused) frame = requestAnimationFrame(draw);
+  }
+}
+document.addEventListener("visibilitychange", playbackState);
+audio.onseeked = syncPlayer;
+audio.ontimeupdate = () => {
+  if (endTime && audio.currentTime >= endTime) {
+    audio.pause();
+    endTime = 0;
+  }
+};
+export function jump(t) {
+  if (!u.track) return;
+  endTime = 0;
+  audio.currentTime = Math.max(0, Math.min(t, u.duration));
+  syncPlayer();
+}
+audio.onloadedmetadata = () => {
+  u.duration = audio.duration;
+  view();
+};
+audio.onpause = audio.onplay = () => {
+  u.playing = !audio.paused;
+  playbackState();
+  view();
+};
+export async function generate(text = s.draft, o = s.tts, row = null) {
+  if (u.busy || (!row && u.running)) return;
+  const voice = voices(o);
+  if (!text.trim() || !voice) {
+    toast("请输入文案并选择音色");
+    return;
+  }
+  if (!u.service.online) {
+    toast("请先连接推理服务");
+    return;
+  }
+  const params = clone(o);
+  if (params.freeze && text.length > 260) {
+    toast("长文分段时不能冻结语义，请关闭复用上次语义");
+    return;
+  }
+  if (marked(text)) {
+    params.pauseMode ??= "natural";
+    if (params.freeze) {
+      toast("请先关闭复用上次语义，再使用节奏标记");
+      return;
+    }
+  }
+  const signature = JSON.stringify([text, params, voice, u.service.fast]);
+  const hit = o.cache && s.history.find((x) => x.signature === signature);
+  if (hit) await checkHistoryFiles([hit.path]);
+  if (u.busy || (!row && u.running)) return;
+  if (hit && !historyIssues.has(hit.path) && s.history.includes(hit)) {
+    if (row) {
+      row.result = hit;
+      row.status = "完成";
+    }
+    await play(hit, false);
+    toast("已复用历史音频");
+    u.stage = "idle";
+    return hit;
+  }
+  return task(
+    { op: "tts", ...params, text, voice: clone(voice) },
+    "生成语音",
+    async (r) => {
+      const rec = {
+        ...r,
+        params,
+        text,
+        voiceName: voice.name,
+        name: spoken(text).slice(0, 14),
+        date: Date.now(),
+        id: uid(),
+        signature,
+      };
+      s.history.unshift(rec);
+      if (row) {
+        row.result = rec;
+        row.status = "完成";
+      }
+      await save();
+      await play(rec, false);
+      toast(
+        r.timing?.fallback
+          ? "已生成 · 无可靠对齐位置的片段已分段合成"
+          : "配音已生成",
+      );
+    },
+    !row && o === s.tts ? () => generate() : undefined,
+  );
+}
+export const exportBox = (items, merge = false) => {
+  if (items.length)
+    modal("导出音频", {
+      exports: items,
+      ex: {
+        ...expDefaults,
+        fmt: s.opt.fmt,
+        output: s.lastExport || s.opt.output || "",
+        pattern:
+          items.length === 1
+            ? fileName(items[0].name).replace(/\.(wav|mp3|flac)$/i, "")
+            : "{n}_{name}",
+        merge,
+      },
+    });
+};
+export async function init() {
+  const b = await call("boot");
+  const defaults = s.opt;
+  Object.assign(s, b.s);
+  s.opt = { ...defaults, ...s.opt };
+  u.service = b.service;
+  u.uvr = b.uvr;
+  u.audioModels = b.audioModels;
+  for (let [k, v] of Object.entries(b.audioModels)) s.asr[k] ??= v;
+  if (s.asr.asr !== "达摩" && !s.asr.asrDir)
+    s.asr.asrDir =
+      s.asr[s.asr.asr === "Faster Whisper" ? s.asr.size : s.asr.asr];
+  u.limit = 80;
+  u.ready = true;
+  u.vol = s.volume ?? 0.8;
+  audio.volume = u.vol;
+  view();
+  for (let r of s.queue) if (r.status === "合成中") r.status = "等待";
+  window.addEventListener("focus", () => {
+    if (isWork(u.track)) void checkHistoryFiles([u.track.path]);
+  });
+  bridge.on((m) => {
+    if (m.checkPlayback) {
+      if (u.track?.path === m.checkPlayback)
+        void checkHistoryFiles([m.checkPlayback]);
+      return;
+    }
+    if (m.hidden != null) {
+      u.hidden = m.hidden;
+      // Hidden windows may stop producing frames before the dialog has closed.
+      if (u.hidden) u.closing?.finish();
+      playbackState();
+      document.documentElement.classList.toggle("hidden-window", u.hidden);
+      view();
+      return;
+    }
+    if (m.models) u.models = m.models;
+    if (m.modelWarning) u.modelWarning = m.modelWarning;
+    if (m.service) {
+      u.service = m.service;
+      if (u.job === "train" && m.service.phase) {
+        u.progressText =
+          {
+            checking: "检查训练数据和推理服务",
+            releasing: "正在释放推理显存",
+            training: "正在训练",
+            restoring: "正在恢复推理服务",
+          }[m.service.phase] || u.progressText;
+      }
+    }
+    if (m.progress) {
+      u.progressText = m.progress;
+      if (u.job === "tts" && !u.running)
+        u.stage = m.progress.includes("加载") ? "load" : "generate";
+      if (u.active) {
+        const r = s.queue.find((x) => x.id === u.active);
+        if (r) r.status = m.progress;
+      }
+    }
+    if (m.line) {
+      if (!["train", "format"].includes(u.job)) return;
+      u.logs.push(m.line);
+      if (u.logs.length > 150) u.logs.shift();
+      const match = m.line.match(/Epoch (\d+) Step (\d+) Loss ([-.\d]+)/);
+      if (match) {
+        u.progressText = m.line;
+        u.loss.push(+match[3]);
+      }
+      const ep = m.line.match(/Train Epoch: (\d+)/);
+      if (ep) u.epoch = ep[1];
+      const metric = m.line.match(/INFO:.*?:\[([\d.e+, -]+)\]/);
+      if (metric) {
+        const values = metric[1].split(",").map(Number);
+        u.loss.push(values[0]);
+        u.progressText =
+          "Epoch " +
+          u.epoch +
+          " · Step " +
+          values.at(-2) +
+          " · Loss " +
+          values[0].toFixed(4);
+      }
+    }
+    if (!u.hidden) view();
+  });
+
+  if (s.last)
+    play(s.last, false).catch(() => {
+      s.last = null;
+    });
+  refresh().catch(error);
+  gpu();
+  call("zoom", s.opt.zoom);
+  await service();
+  if (
+    !b.keepOffline &&
+    !u.service.online &&
+    s.opt.auto &&
+    !u.service.error &&
+    !u.service.pending
+  )
+    await service("start");
+}
+window.addEventListener("unhandledrejection", (e) => {
+  e.preventDefault();
+  error(e.reason);
+});
+window.addEventListener("beforeunload", () => save());

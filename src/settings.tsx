@@ -1,0 +1,774 @@
+import React from "react";
+import {
+  useStudioForWeight,
+  ReleaseButton,
+  ServiceButtons,
+  GpuStatus,
+  engineLabel,
+  blocked,
+} from "./engine-controls";
+import {
+  FolderOpen,
+  RefreshCw,
+  Star,
+  Upload,
+  Download,
+  Trash2,
+  Settings,
+  Save,
+  Plus,
+  Check,
+  ChevronRight,
+  Play,
+  Power,
+  Server,
+  Monitor,
+  Palette,
+  Database,
+  Info,
+  Cpu,
+  FileText,
+  Package,
+  ArchiveRestore,
+  Eraser,
+  RotateCcw,
+  FolderInput,
+  HardDrive,
+  DatabaseBackup,
+} from "lucide-react";
+import {
+  s,
+  u,
+  call,
+  view,
+  update,
+  set,
+  modal,
+  task,
+  sec,
+  clone,
+  pick,
+  uid,
+  title,
+  versions,
+  training,
+  langs,
+  changeVersion,
+  service,
+  refresh,
+  toast,
+  save,
+  page,
+  initial,
+  extraWeights,
+  chooseVoice,
+  fileName,
+} from "./store";
+import {
+  Icon,
+  Box,
+  Actions,
+  Field,
+  Fold,
+  Row,
+  Dir,
+  confirmAction,
+} from "./widgets";
+const sys = ["外观", "推理", "服务", "文件", "系统", "关于"],
+  icons = [Palette, Cpu, Server, FolderOpen, Monitor, Info];
+const path = (k) => u.service.data + "\\" + k;
+function snapshot() {
+  return { train: clone(s.train), rows: clone(s.rows) };
+}
+function saveProject() {
+  let p = snapshot();
+  if (!p.train.exp.trim()) return;
+  s.projects = [p, ...s.projects.filter((x) => x.train.exp !== p.train.exp)];
+  update();
+}
+export function ExtraDialogs() {
+  if (u.modal === "数据集管理")
+    return (
+      <>
+        <Field o={s.train} k="exp" name="当前实验" />
+        <Row>
+          <button
+            onClick={() => {
+              saveProject();
+              toast("已保存");
+              modal("");
+            }}
+          >
+            <Save />
+            保存项目
+          </button>
+          <button
+            onClick={() => {
+              saveProject();
+              s.train = clone(training);
+              s.train.exp = "实验-" + Date.now().toString().slice(-6);
+              s.rows = [];
+              u.cursor = 0;
+              modal("");
+              update();
+            }}
+          >
+            <Plus />
+            新建实验
+          </button>
+        </Row>
+        {s.projects.map((x) => (
+          <button
+            className="field"
+            key={x.train.exp}
+            onClick={() => {
+              saveProject();
+              Object.assign(s, clone(x));
+              u.cursor = 0;
+              modal("");
+              update();
+            }}
+          >
+            {x.train.exp} · {x.rows.length} 条<ChevronRight />
+          </button>
+        ))}
+      </>
+    );
+  if (u.modal === "导入权重")
+    return (
+      <>
+        <p>仅导入可信来源的权重。模型加载会使用原版 PyTorch 反序列化。</p>
+        <Dir o={u} k="importPath" type="weight" name="模型文件" />
+        <Field name="GPT 所属版本" o={u} k="modelV" list={versions} />
+        <Actions>
+          <button
+            className="primary"
+            disabled={!u.importPath}
+            onClick={async () => {
+              const w = await call("run", {
+                op: "inspect",
+                path: u.importPath,
+                version: u.modelV,
+              });
+              if (!s.models.some((x) => x.path === w.path)) s.models.push(w);
+              u.model = w;
+              modal("");
+              update();
+              toast("已登记。新增权重需重启声屿引擎。");
+            }}
+          >
+            导入
+          </button>
+        </Actions>
+      </>
+    );
+  return null;
+}
+function apply(w) {
+  if (w.kind === "SoVITS") {
+    changeVersion(s.tts, w.version);
+    s.tts.sovits = w.origin === "预训练" ? "" : w.path;
+  } else {
+    if (w.version === "v1" || s.tts.version === "v1" || w.origin === "预训练")
+      changeVersion(s.tts, w.version);
+    s.tts.gpt = w.origin === "预训练" ? "" : w.path;
+  }
+  update();
+}
+function loaded(w) {
+  return (
+    u.service.loaded?.[w.kind === "GPT" ? 1 : 0] ===
+    (w.origin === "预训练" ? "不训练直接推" + w.version + "底模！" : w.path)
+  );
+}
+export function Models() {
+  const list = [...s.models, ...u.models].filter(
+    (w) => !u.favOnly || s.stars.includes(w.path),
+  );
+  return (
+    <div className="pad">
+      <Row>
+        <div className="inline">
+          <h2>本地模型</h2>
+          <Icon i={RefreshCw} label="刷新模型" on={refresh} />
+          <Icon
+            i={Star}
+            label="只看收藏"
+            cls={u.favOnly ? "current" : ""}
+            on={() => set(u, "favOnly", !u.favOnly)}
+          />
+        </div>
+        <button
+          className="outline"
+          onClick={() => modal("导入权重", { importPath: "", modelV: "v2" })}
+        >
+          <Plus />
+          导入权重
+        </button>
+      </Row>
+      {list.slice(0, u.limit).map((w, i) => (
+        <div
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && e.target === e.currentTarget)
+              set(u, "model", w);
+          }}
+          className={"line " + (w.path === u.model?.path ? "active" : "")}
+          key={i}
+          onClick={() => set(u, "model", w)}
+        >
+          <span className="badge">{w.kind}</span>
+          <div className="flex">
+            <b title={w.path}>{w.name}</b>
+            <small>
+              {w.origin} · {title(w.version)} · {(w.size / 1048576).toFixed(1)}{" "}
+              MB
+            </small>
+          </div>
+          {loaded(w) && <small className="current">已加载</small>}
+          <Icon
+            i={Star}
+            label="收藏模型"
+            fill={s.stars.includes(w.path) ? "var(--accent)" : "none"}
+            on={() =>
+              set(
+                s,
+                "stars",
+                s.stars.includes(w.path)
+                  ? s.stars.filter((x) => x !== w.path)
+                  : [...s.stars, w.path],
+              )
+            }
+          />
+          <Icon
+            i={FolderOpen}
+            label="所在目录"
+            on={() => call("open", w.path)}
+          />
+        </div>
+      ))}
+      {list.length > u.limit && (
+        <button onClick={() => set(u, "limit", u.limit + 80)}>加载更多</button>
+      )}
+    </div>
+  );
+}
+export function ModelsSide() {
+  const w = u.model || u.models[0];
+  return (
+    <>
+      <h3>模型详情</h3>
+      {w && (
+        <>
+          <Box>
+            <b>{w.name}</b>
+            <p className="path">{w.path}</p>
+            <small>
+              {w.kind === "GPT"
+                ? w.version === "v1"
+                  ? "仅匹配 V1"
+                  : "非 V1 语义模型，需实测匹配"
+                : title(w.version) + " · 自动匹配 GPT 权重"}
+            </small>
+            <button
+              onClick={() => {
+                apply(w);
+                s.defaults = clone(s.tts);
+                update();
+                toast("已设为默认");
+              }}
+            >
+              设为默认
+            </button>
+            <button
+              className="primary"
+              disabled={blocked()}
+              onClick={async () => {
+                if (u.service.online && !u.service.owned) {
+                  const target =
+                    w.origin === "预训练"
+                      ? "不训练直接推" + w.version + "底模！"
+                      : w.path;
+                  if (
+                    !u.service.choices[w.kind === "GPT" ? 1 : 0].includes(
+                      target,
+                    ) &&
+                    !(await useStudioForWeight(w.name))
+                  )
+                    return;
+                }
+                apply(w);
+                await save();
+                if (
+                  !u.service.online ||
+                  (u.service.owned &&
+                    w.origin !== "预训练" &&
+                    !u.service.choices.flat().includes(w.path))
+                )
+                  await service("restart");
+                await task(
+                  { ...s.tts, op: "tts", loadOnly: true },
+                  "切换权重",
+                  () => toast("已加载"),
+                );
+              }}
+            >
+              加载并选用
+            </button>
+          </Box>
+          {w.origin === "导入" && (
+            <button
+              onClick={async () => {
+                if (
+                  await confirmAction({
+                    title: "移除模型登记",
+                    icon: <Package />,
+                    subject: w.name,
+                    hint: w.path,
+                    meta: w.kind + " · " + title(w.version),
+                    note: "仅从模型列表中移除，原始权重文件会保留。",
+                    action: "移除登记",
+                  })
+                ) {
+                  s.models = s.models.filter((x) => x.path !== w.path);
+                  u.model = null;
+                  update();
+                }
+              }}
+            >
+              移除登记
+            </button>
+          )}
+          {w.origin !== "预训练" &&
+            w.path.startsWith(path("Models") + "\\") && (
+              <button
+                disabled={loaded(w)}
+                onClick={async () => {
+                  if (
+                    await confirmAction({
+                      title: "回收模型文件",
+                      icon: <Trash2 />,
+                      subject: w.name,
+                      hint: w.path,
+                      meta: w.kind + " · " + title(w.version),
+                      note: "将此权重文件移入回收站，并从模型列表中移除。",
+                      action: "移入回收站",
+                      danger: true,
+                    })
+                  ) {
+                    if (loaded(w)) return toast("请先释放已加载的模型");
+                    await call("trash", w.path);
+                    s.models = s.models.filter((x) => x.path !== w.path);
+                    u.model = null;
+                    refresh();
+                    update();
+                  }
+                }}
+              >
+                回收实际文件
+              </button>
+            )}
+        </>
+      )}
+      <ReleaseButton />
+    </>
+  );
+}
+const configKeys = [
+  "theme",
+  "zoom",
+  "size",
+  "glass",
+  "motion",
+  "followMotion",
+  "lowPower",
+  "auto",
+  "release",
+  "fmt",
+  "autoAsr",
+  "tray",
+  "fast",
+];
+export function SettingsPage() {
+  let o = s.opt,
+    st = u.service;
+  return (
+    <div className="settings">
+      <div className="tabs">
+        {sys.map((x, i) => {
+          const I = icons[i];
+          return (
+            <button
+              key={x}
+              className={u.mainTab === i ? "active" : ""}
+              onClick={() => set(u, "mainTab", i)}
+            >
+              <I />
+              {x}
+            </button>
+          );
+        })}
+      </div>
+      <div className="sheet">
+        <h2>{sys[u.mainTab]}设置</h2>
+        {u.mainTab === 0 && (
+          <>
+            <Field
+              name="主题"
+              o={o}
+              k="theme"
+              list={[
+                ["light", "浅色"],
+                ["dark", "深色"],
+                ["system", "跟随 Windows"],
+              ]}
+            />
+            <Field
+              name="界面缩放"
+              o={o}
+              k="zoom"
+              list={[0.8, 0.9, 1, 1.1, 1.25].map((x) => [
+                x,
+                Math.round(x * 100) + "%",
+              ])}
+              on={(v) => {
+                set(o, "zoom", v);
+                call("zoom", v);
+              }}
+            />
+            <Field name="字体大小" o={o} k="size" list={[12, 13, 14, 15, 16]} />
+            <Field name="磨砂玻璃" o={o} k="glass" />
+            <Field name="过渡动画" o={o} k="motion" />
+            <Field
+              name="跟随系统减少动态效果"
+              type="check"
+              o={o}
+              k="followMotion"
+            />
+            <Field name="低性能模式" type="check" o={o} k="lowPower" />
+            <Field name="仅显示导航图标" type="check" o={s} k="rail" />
+            <button
+              onClick={() => {
+                Object.assign(o, {
+                  theme: "light",
+                  zoom: 1,
+                  size: 14,
+                  glass: true,
+                  motion: true,
+                  followMotion: true,
+                  lowPower: false,
+                });
+                s.rail = false;
+                call("zoom", 1);
+                update();
+                toast("已恢复默认外观");
+              }}
+            >
+              <RotateCcw aria-hidden="true" />
+              恢复默认外观
+            </button>
+          </>
+        )}
+        {u.mainTab === 1 && (
+          <>
+            <Dir name="GPT-SoVITS 安装目录" o={o} k="engine" />
+            <p className="path">{st.dir}</p>
+            <Field
+              name="默认模型"
+              o={s.tts}
+              k="version"
+              list={versions.map((v) => [v, title(v)])}
+              on={(v) => changeVersion(s.tts, v)}
+            />
+            <Field
+              name="默认音色"
+              o={s.tts}
+              k="voice"
+              list={s.voices.map((x) => [x.id, x.name])}
+            />
+            <Field name="合成语言" o={s.tts} k="lang" list={langs} />
+            <Field name="导入参考音频自动识别中文" o={o} k="autoAsr" />
+            <Field name="CUDA Graph" o={s.tts} k="graph" />
+            <Field name="Flash Attention" o={s.tts} k="flash" />
+            <Row>
+              <button
+                data-intent="primary"
+                onClick={() => {
+                  s.defaults = clone(s.tts);
+                  update();
+                  toast("已保存");
+                }}
+              >
+                <Save aria-hidden="true" />
+                保存当前推理参数
+              </button>
+              <button
+                onClick={() => {
+                  s.tts = clone(s.defaults || initial);
+                  update();
+                }}
+              >
+                <RotateCcw aria-hidden="true" />
+                还原已保存参数
+              </button>
+            </Row>
+          </>
+        )}
+        {u.mainTab === 2 && (
+          <>
+            <Row>
+              <span>
+                {st.phase || u.engineAction
+                  ? engineLabel()
+                  : st.online
+                    ? st.owned
+                      ? "声屿引擎"
+                      : "已连接原版服务"
+                    : st.starting
+                      ? "正在启动"
+                      : "未连接"}
+              </span>
+              <span>
+                {st.url} · {st.fast ? "快速" : "标准"}
+              </span>
+            </Row>
+            <GpuStatus />
+            {st.error && <p className="error">{st.error}</p>}
+            <Field
+              o={o}
+              k="port"
+              name="服务端口"
+              min={1024}
+              max={65535}
+              disabled={st.owned || blocked() || st.online}
+            />
+            <Field
+              o={o}
+              k="fast"
+              name="下次启动模式"
+              list={[
+                [false, "标准推理"],
+                [true, "快速推理"],
+              ]}
+              on={(v) => set(o, "fast", v)}
+            />
+            <Field name="自动启动引擎" o={o} k="auto" />
+            <Field name="退出时释放声屿引擎" o={o} k="release" />
+            <ServiceButtons />
+          </>
+        )}
+        {u.mainTab === 3 && (
+          <>
+            {[
+              ["voices", "音色"],
+              ["output", "配音输出"],
+              ["training", "训练数据"],
+              ["models", "训练权重"],
+            ].map(([k, n]) => (
+              <Dir key={k} name={n + "目录"} o={o} k={k} />
+            ))}
+            <Field
+              name="默认格式"
+              o={o}
+              k="fmt"
+              list={["wav", "mp3", "flac", "ogg", "m4a"]}
+            />
+            <Row>
+              <button onClick={() => call("open", st.data)}>
+                <FolderOpen aria-hidden="true" />
+                数据文件夹
+              </button>
+              <button onClick={() => call("open", path("Cache"))}>
+                <HardDrive aria-hidden="true" />
+                缓存
+              </button>
+              <button onClick={() => call("open", path("Models") + "\\Audio")}>
+                <Package aria-hidden="true" />
+                音频模型
+              </button>
+              <button
+                onClick={async () => {
+                  let d = await pick("folder");
+                  if (
+                    d &&
+                    (await confirmAction({
+                      title: "迁移数据",
+                      icon: <FolderOpen />,
+                      subject: "新数据目录",
+                      meta: d.replace(/[\\/]+$/, "") + "\\VoiceStudioData",
+                      note: "复制完成后，声屿将重启并使用新目录。原目录会保留。",
+                      action: "迁移并重启",
+                    }))
+                  ) {
+                    await save();
+                    await call("move", d);
+                    call("relaunch");
+                  }
+                }}
+              >
+                <FolderInput aria-hidden="true" />
+                迁移数据
+              </button>
+            </Row>
+            <Row>
+              <button
+                onClick={() =>
+                  call("saveText", {
+                    ext: "json",
+                    text: JSON.stringify(o, null, 2),
+                  })
+                }
+              >
+                <Download aria-hidden="true" />
+                导出配置
+              </button>
+              <button
+                onClick={async () => {
+                  let f = await pick("text");
+                  if (!f) return;
+                  const x = JSON.parse(await call("read", f));
+                  for (let k of configKeys)
+                    if (typeof o[k] === typeof x[k]) o[k] = x[k];
+                  update();
+                  call("zoom", o.zoom);
+                }}
+              >
+                <Upload aria-hidden="true" />
+                导入偏好
+              </button>
+            </Row>
+          </>
+        )}
+        {u.mainTab === 4 && (
+          <>
+            <Field name="关闭窗口时最小化至托盘" type="check" o={o} k="tray" />
+            <Field
+              name="登录 Windows 后启动"
+              type="check"
+              o={o}
+              k="login"
+              on={(v) => {
+                call("login", v);
+                set(o, "login", v);
+              }}
+            />
+            <button
+              onClick={async () =>
+                toast(
+                  (await call("shortcut"))
+                    ? "已创建桌面快捷方式"
+                    : "未能创建快捷方式",
+                )
+              }
+            >
+              <Monitor aria-hidden="true" />
+              创建桌面快捷方式
+            </button>
+            <small>
+              备份包括内置目录中的作品、音色、数据集、训练权重和配置，不含额外下载的识别与降噪模型、缓存或外部路径。
+            </small>
+            <Row>
+              <button
+                data-intent="primary"
+                onClick={async () => {
+                  await save();
+                  toast("已备份至 " + (await call("backup")));
+                }}
+              >
+                <DatabaseBackup aria-hidden="true" />
+                备份内置数据
+              </button>
+              <button onClick={() => call("open", path("Backups"))}>
+                <FolderOpen aria-hidden="true" />
+                打开备份
+              </button>
+              <button
+                data-intent="danger"
+                onClick={async () => {
+                  let f = await pick("folder");
+                  if (
+                    f &&
+                    (await confirmAction({
+                      title: "恢复备份",
+                      icon: <ArchiveRestore />,
+                      subject: fileName(f) || "所选备份",
+                      meta: f,
+                      note: "使用备份中的索引和设置，不覆盖已有音频。",
+                      action: "恢复备份",
+                      danger: true,
+                    }))
+                  ) {
+                    Object.assign(s, await call("restore", f));
+                    update();
+                  }
+                }}
+              >
+                <ArchiveRestore aria-hidden="true" />
+                恢复备份
+              </button>
+            </Row>
+            <Row>
+              <button
+                onClick={async () =>
+                  toast(
+                    "缓存 " +
+                      ((await call("usage")) / 1048576).toFixed(1) +
+                      " MB",
+                  )
+                }
+              >
+                <HardDrive aria-hidden="true" />
+                统计缓存
+              </button>
+              <button
+                data-intent="danger"
+                onClick={async () => {
+                  if (
+                    await confirmAction({
+                      title: "清理临时文件",
+                      icon: <Eraser />,
+                      subject: "本地缓存",
+                      meta: path("Cache"),
+                      note: "清空缓存目录，保留作品、音色、数据集和模型。",
+                      action: "清理缓存",
+                      danger: true,
+                    })
+                  ) {
+                    await call("clear");
+                    toast("已清理");
+                  }
+                }}
+              >
+                <Eraser aria-hidden="true" />
+                清理临时文件
+              </button>
+            </Row>
+          </>
+        )}
+        {u.mainTab === 5 && (
+          <>
+            <h2>声屿 VoiceStudio 1.2.1</h2>
+            <p>
+              GPT-SoVITS V5 · {u.gpu[0]} · {u.gpu[2]} MiB
+            </p>
+            <p>
+              本地音频模型 ·{" "}
+              {Object.keys(u.audioModels || {}).join("、") || "整合包内置"}
+            </p>
+            <p>
+              RVC-Boss / GPT-SoVITS · MIT
+              <br />
+              Electron、React · MIT
+              <br />
+              Lucide · ISC / MIT
+            </p>
+            <button onClick={() => call("open", st.dir + "\\LICENSE")}>
+              <FileText aria-hidden="true" />
+              查看引擎许可证
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
