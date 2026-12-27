@@ -93,6 +93,8 @@ test("official models can be selected independently of synthesis and survive res
   assert.equal(s.asr.asrDir, dirs[whisper]);
   assert.equal(u.diagnostics.alignmentDir, dirs[whisper]);
   assert.equal(audioModelSelected("SenseVoice", dirs.SenseVoice), false);
+  assert.equal(u.audioModels.SenseVoice, dirs.SenseVoice);
+  assert.equal(s.asr.SenseVoice, dirs.SenseVoice);
   selectAsrDevice("cuda");
   s.asr.precision = "float16";
   selectAsrDevice("cpu");
@@ -109,6 +111,10 @@ test("official models can be selected independently of synthesis and survive res
   assert.equal(s.asr.asrDir, "");
   selectAsrEngine("SenseVoice");
   assert.equal(s.asr.asrDir, dirs.SenseVoice);
+  assert.ok(audioModelSelected("SenseVoice", dirs.SenseVoice));
+  assert.equal(audioModelSelected(whisper, dirs[whisper]), false);
+  assert.equal(u.audioModels[whisper], dirs[whisper]);
+  assert.ok(audioModelSelected("FRCRN", dirs.FRCRN));
 });
 
 test("an incomplete download cannot replace the selected model and refresh can recover it", async (t) => {

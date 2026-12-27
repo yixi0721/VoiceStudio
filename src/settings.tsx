@@ -937,13 +937,27 @@ function AudioModelAction({ toolKey, dir, compact = false }) {
   if (!preset) return null;
   const active = audioModelSelected(toolKey, dir);
   const denoise = toolKey === "FRCRN";
-  const action = active ? (denoise ? "去降噪" : "去识别") : "选用";
+  const action = active
+    ? denoise
+      ? "去降噪"
+      : "去识别"
+    : denoise
+      ? "启用降噪"
+      : compact
+        ? "切换识别"
+        : "设为当前识别";
   const label = action + " " + preset.title;
   return (
     <>
       {!compact && (
         <small className={active ? "current" : ""}>
-          {active ? "已选用" : "已就绪"}
+          {active
+            ? denoise
+              ? "当前降噪"
+              : "当前识别"
+            : denoise
+              ? "已下载，可独立启用"
+              : "已下载，可切换"}
         </small>
       )}
       <button
@@ -1124,6 +1138,9 @@ export function Models() {
         <Fold name="官方增强音频模型（离线识别 / 自然停顿对齐 / 降噪）">
           <AudioDownloadLocation />
           <small>每个模型使用独立子目录。更改目录后，已下载的模型仍在原位置。</small>
+          <small>
+            可保留多个识别模型，识别时使用当前选中的一种。切换不会卸载其他模型。FRCRN 降噪单独启用，可与识别模型同时使用。large-v3-turbo 还可用于自然停顿对齐。
+          </small>
           {presets.map((pr) => {
             const installedDir = u.audioModels?.[pr.toolKey];
             return (
