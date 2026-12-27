@@ -71,6 +71,10 @@ export const initial = {
   bucket: true,
   batchSize: 2,
   voice: "sys",
+  emotion: "",
+  takes: 1,
+  verifyAsr: false,
+  verifyRetries: 2,
   cache: false,
   sr: false,
 };
@@ -524,6 +528,14 @@ export function chooseVoice(v, o = s.tts) {
   s.recent = [v.id, ...(s.recent || []).filter((x) => x !== v.id)].slice(0, 8);
   o.voice = v.id;
   o.refLang = "";
+  if (
+    o.emotion &&
+    !(v.emotions || []).some(
+      (em: any) => em.label?.toLowerCase() === String(o.emotion).toLowerCase(),
+    )
+  ) {
+    o.emotion = "";
+  }
   if (v.model) {
     changeVersion(o, v.model);
     if (!v.text?.trim() && /^v[12]/.test(v.model)) o.free = true;
@@ -649,6 +661,20 @@ export async function refresh() {
   await save();
   u.models = await call("run", { op: "models" });
   view();
+}
+export function selectCandidateTake(rec: any, cand: any, row?: any) {
+  if (!rec || !cand?.path) return;
+  Object.assign(rec, {
+    path: cand.path,
+    name: cand.name || rec.name,
+    duration: cand.duration,
+    usedSeed: cand.usedSeed,
+    verification: cand.verification,
+    timing: cand.timing,
+  });
+  if (row) row.result = rec;
+  update("history", ...(row ? (["queue"] as const) : []));
+  void play(rec, true);
 }
 export const voices = (o = s.tts) => s.voices.find((x) => x.id === o.voice);
 export const audio = new Audio();

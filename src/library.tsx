@@ -74,6 +74,7 @@ import {
   ConfirmBody,
   Field,
   Fold,
+  TakeBar,
 } from "./widgets";
 export function createVoice(v = null, path = "") {
   modal(v ? "编辑音色" : "创建音色", {
@@ -90,6 +91,7 @@ export function createVoice(v = null, path = "") {
           tags: "",
           memo: "",
           extra: [],
+          emotions: [],
           fav: true,
         },
     start: 0,
@@ -218,7 +220,36 @@ async function voiceSave() {
   }
   if (v.cover && !v.cover.includes("\\Covers\\"))
     v.cover = await call("image", v.cover);
-  Object.assign(v, { path: a.path, duration: a.duration, extra });
+  const savedEmotions = [];
+  for (const em of v.emotions || []) {
+    if (!em?.label?.trim() || !em?.path) continue;
+    let emPath = em.path;
+    if (!emPath.includes("\\Voices\\")) {
+      const refRes = await task(
+        {
+          op: "reference",
+          files: [emPath],
+          output: s.opt.voices,
+        },
+        "保存情绪参考 · " + em.label,
+      );
+      if (!refRes) return;
+      emPath = refRes.path;
+    }
+    savedEmotions.push({
+      id: em.id || uid(),
+      label: em.label.trim(),
+      path: emPath,
+      text: (em.text || v.text || "").trim(),
+      lang: em.lang || v.lang || "中文",
+    });
+  }
+  Object.assign(v, {
+    path: a.path,
+    duration: a.duration,
+    extra,
+    emotions: savedEmotions,
+  });
   s.voices = [v, ...s.voices.filter((x) => x.id !== v.id)];
   chooseVoice(v, s.page === 1 ? s.queue[u.qIndex]?.params || s.tts : s.tts);
   modal("");
@@ -473,6 +504,96 @@ export function VoiceDialog() {
             {!!v.extra?.length && (
               <button onClick={() => set(v, "extra", [])}>清空</button>
             )}
+            <Fold
+              name={
+                "多情绪参考槽位 · " + ((v.emotions && v.emotions.length) || 0)
+              }
+            >
+              <div className="inline" style={{ flexWrap: "wrap", padding: "6px 0" }}>
+                {["开心", "愤怒", "悲伤", "低语", "激动", "严肃"].map((preset) => (
+                  <button
+                    key={preset}
+                    className="outline"
+                    style={{ minHeight: 28, padding: "0 10px", fontSize: 12 }}
+                    onClick={async () => {
+                      const f = await pick("audio");
+                      if (!f) return;
+                      const slot: any = {
+                        id: uid(),
+                        label: preset,
+                        path: f,
+                        text: "",
+                        lang: v.lang || "中文",
+                      };
+                      v.emotions = [...(v.emotions || []), slot];
+                      view();
+                      if (s.opt.autoAsr && !u.busy) {
+                        let asr = { ...s.asr };
+                        if (asr.asr === "达摩") {
+                          asr.language = v.lang === "粤语" ? "yue" : "zh";
+                        }
+                        await task(
+                          { ...asr, op: "asr", files: [f] },
+                          "识别情绪参考",
+                          (r) => {
+                            if (r?.[0]?.text) slot.text = r[0].text;
+                          },
+                        );
+                      }
+                    }}
+                  >
+                    <Plus size={13} />
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              {(v.emotions || []).map((em: any, idx: number) => (
+                <div
+                  key={em.id || idx}
+                  style={{
+                    borderTop: "1px solid var(--line)",
+                    padding: "8px 0",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <Row>
+                    <input
+                      value={em.label}
+                      placeholder="情绪名"
+                      style={{ width: 92, fontWeight: 500 }}
+                      onChange={(e) => {
+                        em.label = e.target.value;
+                        view();
+                      }}
+                    />
+                    <small className="flex">{fileName(em.path)}</small>
+                    <Icon
+                      i={Play}
+                      label="试听情绪片段"
+                      on={() => play({ path: em.path, name: v.name + " · " + em.label })}
+                    />
+                    <Icon
+                      i={Trash2}
+                      label="移除情绪槽位"
+                      on={() => {
+                        v.emotions = v.emotions.filter((x: any) => x !== em);
+                        view();
+                      }}
+                    />
+                  </Row>
+                  <input
+                    value={em.text || ""}
+                    placeholder="该情绪音频对应的参考文本"
+                    onChange={(e) => {
+                      em.text = e.target.value;
+                      view();
+                    }}
+                  />
+                </div>
+              ))}
+            </Fold>
           </>
         )}
       </div>
@@ -594,6 +715,7 @@ export function Library() {
                   <b>{v.name}</b>
                   <small>
                     {v.category} · {v.lang} {v.tags}
+                    {v.emotions?.length ? ` · ${v.emotions.length} 种情绪` : ""}
                   </small>
                 </div>
               </div>
@@ -666,12 +788,62 @@ function stamp(t) {
   let [h, m, x] = t.replace(",", ".").split(":").map(Number);
   return h * 3600 + m * 60 + x;
 }
+function parseDialogueScriptLine(rawText: string, baseParams: any) {
+  const trimmed = rawText.trim();
+  const m =
+    /^(?:\[([^\]\r\n:：]{1,24})(?:[:：]([^\]\r\n]{1,16}))?\]|([^:：（(\[\r\n]{1,24})(?:[（(]([^）)\r\n]{1,16})[）)])?\s*[:：])\s*(.+)$/.exec(
+      trimmed,
+    );
+  if (!m) return { text: rawText, params: clone(baseParams), matched: false };
+  const speaker = (m[1] || m[3] || "").trim().toLowerCase();
+  const emo = (m[2] || m[4] || "").trim();
+  const body = m[5];
+  const matchedVoice = (s.voices || []).find(
+    (v: any) => String(v.name || "").trim().toLowerCase() === speaker,
+  );
+  if (!matchedVoice) {
+    return { text: rawText, params: clone(baseParams), matched: false };
+  }
+  const params = clone(baseParams);
+  params.voice = matchedVoice.id;
+  if (matchedVoice.model) {
+    params.version = matchedVoice.model;
+  }
+  if (emo) {
+    const slot = (matchedVoice.emotions || []).find(
+      (x: any) => String(x.label || "").trim().toLowerCase() === emo.toLowerCase(),
+    );
+    params.emotion = slot ? slot.label : emo;
+  } else {
+    params.emotion = "";
+  }
+  return { text: body, params, matched: true };
+}
+
 function enqueue(lines, at = s.queue.length) {
+  let castMatches = 0;
   let rows = lines
     .filter((x) => x.text.trim())
-    .map((x) => ({ ...x, id: uid(), params: clone(s.tts), status: "等待" }));
+    .map((x) => {
+      const parsed = parseDialogueScriptLine(x.text, s.tts);
+      if (parsed.matched) castMatches++;
+      return {
+        ...x,
+        text: parsed.text,
+        id: uid(),
+        params: parsed.params,
+        status: "等待",
+      };
+    });
   s.queue.splice(at, 0, ...rows);
-  if (rows.length) toast("已添加 " + rows.length + " 条任务");
+  if (rows.length) {
+    toast(
+      "已添加 " +
+        rows.length +
+        " 条任务" +
+        (castMatches ? `（自动匹配 ${castMatches} 条角色台词）` : ""),
+    );
+  }
   u.qIndex = Math.min(at, s.queue.length - 1);
   s.batchText = "";
   update();
@@ -865,8 +1037,12 @@ export function Batch() {
               }}
             />
             <small>
-              {voices(r.params)?.name || "请选择音色"} ·{" "}
+              {voices(r.params)?.name || "请选择音色"}
+              {r.params.emotion ? `(${r.params.emotion})` : ""} ·{" "}
               {title(r.params.version)} · {r.params.lang}
+              {r.result?.verification
+                ? ` · ${Math.round(r.result.verification.score * 100)}%`
+                : ""}
             </small>
             <small title={r.status}>{r.status}</small>
             <Listen item={r.result} />
@@ -913,6 +1089,13 @@ export function Batch() {
         )}
         {more(list)}
       </div>
+      {list[u.qIndex]?.result && (
+        <TakeBar
+          rec={list[u.qIndex].result}
+          o={list[u.qIndex].params}
+          row={list[u.qIndex]}
+        />
+      )}
       <Row>
         <div className="inline">
           {all(list)}

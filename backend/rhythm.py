@@ -209,10 +209,17 @@ def compose(plan, mode, lang, folder, cache, output, synth, notify, default_gap)
         raise ValueError("请输入需要合成的内容")
     stats = dict(mode=mode, pauses=[], parts=[], aligned=0, acoustic=0, fallback=0)
 
+    def _call_synth(text, speed, together, emotion=""):
+        try:
+            return synth(text, speed, together, emotion)
+        except TypeError:
+            return synth(text, speed, together)
+
     def reads(group):
+        emo = getattr(group[0], "emotion", "")
         if len(group) > 1:
             words = coherent_text(group, lang)
-            x, sr = take(synth("".join(words), group[0].speed, True))
+            x, sr = take(_call_synth("".join(words), group[0].speed, True, emo))
             anchors = align.anchors(x, sr, words)
             indices = locate(x, sr, words, anchors)
             if indices:
@@ -229,7 +236,7 @@ def compose(plan, mode, lang, folder, cache, output, synth, notify, default_gap)
             stats["fallback"] += len(group) - 1
             notify("缺少安全停顿，改为分段合成")
         for p in group:
-            x, sr = take(synth(p.text, p.speed, False))
+            x, sr = take(_call_synth(p.text, p.speed, False, getattr(p, "emotion", "")))
             yield p, x, sr
 
     # Keep aborted renders outside the user's output library.
@@ -271,7 +278,13 @@ def compose(plan, mode, lang, folder, cache, output, synth, notify, default_gap)
                         not last or bool(plan.tail),
                     )
                     stats["parts"].append(
-                        dict(start=stream.tell(), frames=len(y), speed=phrase.speed)
+                        dict(
+                            start=stream.tell(),
+                            frames=len(y),
+                            speed=phrase.speed,
+                            emotion=getattr(phrase, "emotion", ""),
+                            text=phrase.text,
+                        )
                     )
                     stream.write(y)
             if plan.tail:

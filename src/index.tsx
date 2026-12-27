@@ -70,6 +70,7 @@ import {
   Player,
   Banner,
   Dialog,
+  TakeBar,
 } from "./widgets";
 import {
   Library,
@@ -303,6 +304,17 @@ export function Sound() {
       <h3>声音设置</h3>
       <Box>
         <VoiceSelector o={o} />
+        {!!v?.emotions?.length && (
+          <Field
+            o={o}
+            k="emotion"
+            name="情绪槽位"
+            list={[
+              ["", "默认（主参考）"],
+              ...v.emotions.map((em: any) => [em.label, em.label]),
+            ]}
+          />
+        )}
         <Field
           o={o}
           k="version"
@@ -443,6 +455,18 @@ export function Sound() {
         )}
         <Field o={o} k="graph" name="CUDA Graph" />
         <Field o={o} k="flash" name="Flash Attention" />
+        <Field
+          o={o}
+          k="takes"
+          name="候选抽卡数"
+          list={[
+            [1, "1 条（默认）"],
+            [2, "2 条并排选优"],
+            [3, "3 条并排选优"],
+            [4, "4 条并排选优"],
+          ]}
+        />
+        <Field o={o} k="verifyAsr" name="本地 ASR 合成质检重抽" />
         <Field o={o} k="cache" name="复用相同历史结果" />
         <button className="field" onClick={() => modal("发音词典")}>
           <span>发音词典与文本清洗</span>
@@ -491,6 +515,8 @@ async function textImport(paths?) {
   update();
 }
 function Editor() {
+  const latest =
+    s.history[0] && s.history[0].text === s.draft ? s.history[0] : null;
   return (
     <div className="editor">
       <CueInput
@@ -499,6 +525,7 @@ function Editor() {
         value={s.draft}
         onChange={(e) => set(s, "draft", e.target.value)}
       />
+      <TakeBar rec={latest} o={s.tts} />
       <Row>
         <button onClick={() => textImport()}>
           <FileText />

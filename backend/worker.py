@@ -13,7 +13,7 @@ def main(o):
         from dataclasses import asdict
         from cues import parse
 
-        plan = parse(o["text"], o["speed"])
+        plan = parse(o["text"], o["speed"], o.get("emotion", ""))
         return asdict(plan) if plan else {}
     if op == "lexiconPreview":
         from lexicon import apply_lexicon

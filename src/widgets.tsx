@@ -47,6 +47,7 @@ import {
   save,
   service,
   cancel,
+  selectCandidateTake,
 } from "./store";
 export function Icon({ i: I, label, on, cls = "", ...rest }: any) {
   return (
@@ -589,6 +590,51 @@ export function Dialog({ children }: any) {
         <p className="error">{u.err}</p>
       )}
     </dialog>
+  );
+}
+export function TakeBar({ rec, o, row }: { rec: any; o: any; row?: any }) {
+  if (!rec) return null;
+  const cands: any[] = rec.candidates || [];
+  const ver = rec.verification;
+  const hasSeed = Number.isFinite(rec.usedSeed) && rec.usedSeed > 0;
+  if (cands.length <= 1 && !ver && !hasSeed) return null;
+  return (
+    <div className="takeBar inline" role="region" aria-label="生成候选与质检">
+      {cands.length > 1 &&
+        cands.map((c, idx) => {
+          const active = rec.path === c.path;
+          const sc = c.verification?.score;
+          return (
+            <button
+              key={c.path || idx}
+              className={active ? "selected" : ""}
+              aria-pressed={active}
+              onClick={() => selectCandidateTake(rec, c, row)}
+            >
+              候选 {idx + 1}
+              {sc != null ? ` · ${Math.round(sc * 100)}%` : ""}
+            </button>
+          );
+        })}
+      {cands.length <= 1 && ver && (
+        <small className={ver.passed ? "" : "error"}>
+          质检 {Math.round((ver.score || 0) * 100)}%
+          {ver.attempts > 1 ? `（第 ${ver.attempts} 次通过）` : ""}
+          {!ver.passed && ver.reason ? ` · ${ver.reason}` : ""}
+        </small>
+      )}
+      {hasSeed && (
+        <button
+          title="将此次合成的随机种子应用到声音设置"
+          onClick={() => {
+            set(o, "seed", rec.usedSeed);
+            toast("已锁定随机种子：" + rec.usedSeed);
+          }}
+        >
+          锁定种子 {rec.usedSeed}
+        </button>
+      )}
+    </div>
   );
 }
 export function Banner() {

@@ -979,11 +979,11 @@ async function run(o, internal = false) {
       "当前服务未注册该权重。请用声屿启动或重启引擎以加载新增模型",
     );
     if (!o.loadOnly) {
-      // Pick any configured offline Whisper model for natural pause alignment, never a download.
+      // Pick any configured offline Whisper model for natural pause alignment or ASR verification.
+      const whisperDir = resolveAlignmentDir();
       o.alignmentDir =
-        o.pauseMode === "natural" && /[【\[]/.test(o.text)
-          ? resolveAlignmentDir()
-          : "";
+        o.pauseMode === "natural" && /[【\[]/.test(o.text) ? whisperDir : "";
+      o.verifyWhisperDir = whisperDir;
       audioFile(o.voice.path);
       o.voice.extra?.forEach(audioFile);
       o.voice.emotions?.forEach((em) => em?.path && audioFile(em.path));
@@ -1265,6 +1265,15 @@ async function command(op, a, win) {
         aux: (a.extra || []).map((x) =>
           fs.readFileSync(audioFile(x), "base64"),
         ),
+        emotionsData: (a.emotions || [])
+          .filter((em) => em && em.path && em.label)
+          .map((em) => ({
+            id: em.id,
+            label: em.label,
+            text: em.text || "",
+            lang: em.lang || a.lang || "中文",
+            audio: fs.readFileSync(audioFile(em.path), "base64"),
+          })),
         coverData: a.cover
           ? fs.readFileSync(checkFile(a.cover, types.image), "base64")
           : "",
@@ -1298,7 +1307,18 @@ async function command(op, a, win) {
         lang: v.lang,
         model: v.model,
         path: copy(v.audio, "wav"),
-        extra: v.aux.map((x) => copy(x, "wav")),
+        extra: (v.aux || []).map((x) => copy(x, "wav")),
+        emotions: Array.isArray(v.emotionsData)
+          ? v.emotionsData
+              .filter((em) => em && em.label && em.audio)
+              .map((em) => ({
+                id: em.id || randomUUID(),
+                label: String(em.label),
+                text: String(em.text || ""),
+                lang: String(em.lang || v.lang || "中文"),
+                path: copy(em.audio, "wav"),
+              }))
+          : [],
         cover: v.coverData ? copy(v.coverData, ext(v.cover)) : "",
       };
     }
