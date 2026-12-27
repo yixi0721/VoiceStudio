@@ -2,6 +2,25 @@ from common import *
 import urllib.request
 from cues import parse, legacy_lines
 
+_CLIENT_CACHE = {}
+
+
+def _get_client(port, force_new=False):
+    from gradio_client import Client
+
+    key = int(port)
+    if force_new or key not in _CLIENT_CACHE:
+        _CLIENT_CACHE[key] = Client(
+            f"http://127.0.0.1:{key}",
+            verbose=False,
+            download_files=str(CACHE / "result"),
+        )
+    return _CLIENT_CACHE[key]
+
+
+def _drop_client(port):
+    _CLIENT_CACHE.pop(int(port), None)
+
 
 def config(port):
     with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/config", timeout=4) as r:
@@ -20,14 +39,14 @@ def generate(o):
     plan = None if o.get("loadOnly") else parse(o["text"], o["speed"])
     if plan and o.get("freeze"):
         raise ValueError("使用停顿或局部语速时，请先关闭复用上次语义")
-    from gradio_client import Client, handle_file
+    from gradio_client import handle_file
 
     start = time.monotonic()
-    c = Client(
-        "http://127.0.0.1:" + str(int(o["port"])),
-        verbose=False,
-        download_files=str(CACHE / "result"),
-    )
+    try:
+        c = _get_client(o["port"])
+        _ = c.config["dependencies"]
+    except Exception:
+        c = _get_client(o["port"], force_new=True)
     fast = any(x["api_name"] == "inference" for x in c.config["dependencies"])
     check(fast == bool(o.get("fast")), "当前服务模式不同，请先在设置切换引擎")
     s, g = target(o)

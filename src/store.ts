@@ -110,6 +110,17 @@ export const s: any = {
   queue: [],
   rows: [],
   projects: [],
+  voiceoverProjects: [],
+  activeProjectId: "default",
+  projectName: "默认工程",
+  lexicon: [],
+  lexiconOpt: {
+    enabled: true,
+    cleanMarkdown: false,
+    cleanStage: false,
+    normalizeNumbers: false,
+  },
+  trainingRuns: [],
   draft: "",
   tts: clone(initial),
   train: clone(training),
@@ -211,15 +222,218 @@ export function useView() {
     () => version,
   );
 }
-export const save = () => call("save", s);
-export function update() {
+const SLICE_KEYS = [
+  "voices",
+  "history",
+  "queue",
+  "rows",
+  "projects",
+  "voiceoverProjects",
+  "lexicon",
+  "trainingRuns",
+] as const;
+type SliceKey = (typeof SLICE_KEYS)[number];
+const SLICE_SET = new Set<string>(SLICE_KEYS);
+let dirtyCore = false;
+let dirtySlices = new Set<SliceKey>();
+let unknownMutation = false;
+const lastSliceJson: Partial<Record<SliceKey, string>> = {};
+
+function snapshotCore() {
+  const core: any = {};
+  for (const k of Object.keys(s)) {
+    if (!SLICE_SET.has(k)) core[k] = s[k];
+  }
+  return core;
+}
+
+function syncSliceBaseline(keys: readonly SliceKey[] = SLICE_KEYS) {
+  for (const k of keys) {
+    lastSliceJson[k] = JSON.stringify(s[k] || []);
+  }
+}
+
+export function save() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!u.ready) return call("save", s);
+  const patch: any = {};
+  let hasPatch = false;
+  if (dirtyCore || unknownMutation) {
+    patch.core = snapshotCore();
+    hasPatch = true;
+  }
+  const toCheck = unknownMutation ? SLICE_KEYS : Array.from(dirtySlices);
+  for (const k of toCheck) {
+    const serialized = JSON.stringify(s[k] || []);
+    if (dirtySlices.has(k) || serialized !== lastSliceJson[k]) {
+      patch[k] = s[k] || [];
+      lastSliceJson[k] = serialized;
+      hasPatch = true;
+    }
+  }
+  dirtyCore = false;
+  unknownMutation = false;
+  dirtySlices.clear();
+  if (!hasPatch) {
+    patch.core = snapshotCore();
+  }
+  return call("saveSlice", patch);
+}
+
+export function update(...slices: Array<SliceKey | "core">) {
   view();
+  if (slices.length === 0) {
+    unknownMutation = true;
+  } else {
+    for (const sl of slices) {
+      if (sl === "core") dirtyCore = true;
+      else dirtySlices.add(sl);
+    }
+  }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 180);
 }
+
 export function set(obj, key, val) {
   obj[key] = val;
+  if (obj === s) {
+    if (SLICE_SET.has(key)) update(key as SliceKey);
+    else update("core");
+    return;
+  }
+  if (
+    obj === s.tts ||
+    obj === s.opt ||
+    obj === s.train ||
+    obj === s.media ||
+    obj === s.slice ||
+    obj === s.asr ||
+    obj === s.lexiconOpt ||
+    obj === u.filters
+  ) {
+    update("core");
+    return;
+  }
   update();
+}
+
+export function saveVoiceoverProject(customName?: string) {
+  const id = s.activeProjectId || "default";
+  const name = (customName ?? s.projectName ?? "默认工程").trim() || "默认工程";
+  s.activeProjectId = id;
+  s.projectName = name;
+  const entry = {
+    id,
+    name,
+    draft: s.draft || "",
+    tts: clone(s.tts),
+    queue: clone(s.queue || []),
+    batchText: s.batchText || "",
+    updatedAt: Date.now(),
+  };
+  s.voiceoverProjects = [
+    entry,
+    ...(s.voiceoverProjects || []).filter((x) => x.id !== id),
+  ];
+  update("core", "voiceoverProjects");
+  return entry;
+}
+
+export function createVoiceoverProject(name?: string) {
+  saveVoiceoverProject();
+  const id = uid();
+  const nextName =
+    (name || "").trim() || "配音工程-" + Date.now().toString().slice(-4);
+  s.activeProjectId = id;
+  s.projectName = nextName;
+  s.draft = "";
+  s.queue = [];
+  s.batchText = "";
+  u.qIndex = 0;
+  u.checks = [];
+  saveVoiceoverProject(nextName);
+  update("core", "queue", "voiceoverProjects");
+}
+
+export function switchVoiceoverProject(id: string) {
+  if (id === s.activeProjectId) return;
+  saveVoiceoverProject();
+  const target = (s.voiceoverProjects || []).find((x) => x.id === id);
+  if (!target) return;
+  s.activeProjectId = target.id;
+  s.projectName = target.name || "未命名工程";
+  s.draft = target.draft || "";
+  if (target.tts) s.tts = { ...clone(initial), ...clone(target.tts) };
+  s.queue = clone(target.queue || []);
+  s.batchText = target.batchText || "";
+  u.qIndex = 0;
+  u.checks = [];
+  update("core", "queue", "voiceoverProjects");
+}
+
+export function deleteVoiceoverProject(id: string) {
+  s.voiceoverProjects = (s.voiceoverProjects || []).filter((x) => x.id !== id);
+  if (s.activeProjectId === id) {
+    const fallback = s.voiceoverProjects[0];
+    if (fallback) {
+      s.activeProjectId = fallback.id;
+      s.projectName = fallback.name;
+      s.draft = fallback.draft || "";
+      s.tts = { ...clone(initial), ...clone(fallback.tts || {}) };
+      s.queue = clone(fallback.queue || []);
+      s.batchText = fallback.batchText || "";
+    } else {
+      s.activeProjectId = "default";
+      s.projectName = "默认工程";
+    }
+  }
+  update("core", "queue", "voiceoverProjects");
+}
+
+export async function exportVoiceoverProject() {
+  const entry = saveVoiceoverProject();
+  const payload = {
+    format: "studio-project-1",
+    version: "1.3.0",
+    exportedAt: Date.now(),
+    project: entry,
+  };
+  const saved = await call("saveText", {
+    text: JSON.stringify(payload, null, 2),
+    ext: "json",
+  });
+  if (saved) toast("已导出配音工程");
+}
+
+export async function importVoiceoverProject(filePath?: string) {
+  const f = filePath || (await pick("text"));
+  if (!f) return;
+  const raw = JSON.parse(await call("read", f));
+  if (raw?.format !== "studio-project-1" || !raw.project) {
+    throw Error("请选择声屿导出的配音工程文件");
+  }
+  saveVoiceoverProject();
+  const p = raw.project;
+  const id = uid();
+  s.activeProjectId = id;
+  s.projectName = (p.name || "导入工程") + "";
+  s.draft = typeof p.draft === "string" ? p.draft : "";
+  s.tts = { ...clone(initial), ...(p.tts || {}) };
+  s.queue = Array.isArray(p.queue)
+    ? p.queue.map((r) => ({
+        ...r,
+        id: r.id || uid(),
+        params: { ...clone(s.tts), ...(r.params || {}) },
+        status: r.result ? r.status || "完成" : "等待",
+      }))
+    : [];
+  s.batchText = typeof p.batchText === "string" ? p.batchText : "";
+  u.qIndex = 0;
+  u.checks = [];
+  saveVoiceoverProject(s.projectName);
+  update("core", "queue", "voiceoverProjects");
+  toast("已导入工程：" + s.projectName);
 }
 export function toast(t, undo = null) {
   u.undoAction = undo;
@@ -779,9 +993,17 @@ export const exportBox = (items, merge = false) => {
 export async function init() {
   const b = await call("boot");
   const defaults = s.opt;
+  const lexDefaults = s.lexiconOpt;
   Object.assign(s, b.s);
   s.opt = { ...defaults, ...s.opt };
+  s.lexiconOpt = { ...lexDefaults, ...(s.lexiconOpt || {}) };
+  s.voiceoverProjects ??= [];
+  s.lexicon ??= [];
+  s.trainingRuns ??= [];
+  s.projectName ||= "默认工程";
+  s.activeProjectId ||= "default";
   u.service = b.service;
+  u.diagnostics = b.diagnostics || {};
   u.uvr = b.uvr;
   u.audioModels = b.audioModels;
   for (let [k, v] of Object.entries(b.audioModels)) s.asr[k] ??= v;
@@ -789,11 +1011,12 @@ export async function init() {
     s.asr.asrDir =
       s.asr[s.asr.asr === "Faster Whisper" ? s.asr.size : s.asr.asr];
   u.limit = 80;
+  for (let r of s.queue) if (r.status === "合成中") r.status = "等待";
+  syncSliceBaseline();
   u.ready = true;
   u.vol = s.volume ?? 0.8;
   audio.volume = u.vol;
   view();
-  for (let r of s.queue) if (r.status === "合成中") r.status = "等待";
   window.addEventListener("focus", () => {
     if (isWork(u.track)) void checkHistoryFiles([u.track.path]);
   });

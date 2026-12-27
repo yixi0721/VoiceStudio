@@ -2,7 +2,7 @@ const { app, dialog, shell } = require("electron"),
   fs = require("node:fs"),
   p = require("node:path"),
   { spawn, execFile } = require("node:child_process"),
-  { DatabaseSync } = require("node:sqlite");
+  { openStorage } = require("./storage.cjs");
 const { randomUUID, createHash } = require("crypto");
 const root = p.dirname(process.execPath),
   loc = p.join(root, "location.json");
@@ -35,68 +35,101 @@ function log(s) {
 function assert(b, m) {
   if (!b) throw Error(m);
 }
-const db = new DatabaseSync(p.join(data, "Database", "studio.db"));
-db.exec(
-  "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT)",
-);
-const get = (k, d) =>
-  JSON.parse(
-    db.prepare("SELECT v FROM settings WHERE k=?").get(k)?.v || "null",
-  ) ?? d;
-const put = (k, v) =>
-  db
-    .prepare("INSERT OR REPLACE INTO settings VALUES (?,?)")
-    .run(k, JSON.stringify(v));
-const initial = p.join("E:\\AI-Tools", "GPT-SoVITS-V5");
-const options = () => get("state", {}).opt || {};
-function engine() {
-  const d = options().engine || initial;
-  if (fs.existsSync(p.join(d, "runtime", "python.exe"))) return d;
-  return p.join(
-    d,
-    (fs.existsSync(d) &&
-      fs
-        .readdirSync(d)
-        .find((x) => fs.existsSync(p.join(d, x, "runtime", "python.exe")))) ||
-      "",
-  );
+const storage = openStorage(p.join(data, "Database", "studio.db"));
+const get = (k, d) => storage.get(k, d);
+const put = (k, v) => storage.put(k, v);
+const options = () => get("coreState", null)?.opt || get("state", {})?.opt || {};
+
+function candidateEngineRoots() {
+  const opt = options();
+  const list = [
+    opt.engine,
+    process.env.STUDIO_ENGINE,
+    p.join(p.dirname(root), "GPT-SoVITS-V5"),
+    p.join(p.dirname(root), "GPT-SoVITS"),
+  ];
+  for (const drive of ["D:", "E:", "C:", "F:"]) {
+    list.push(
+      p.join(drive + "\\", "AI-Tools", "GPT-SoVITS-V5"),
+      p.join(drive + "\\", "GPT-SoVITS-V5"),
+      p.join(drive + "\\", "GPT-SoVITS"),
+    );
+  }
+  return list.filter(Boolean);
 }
-function launch(file, args, info, cb) {
-  const dir = engine(),
-    py = p.join(dir, "runtime", "python.exe");
-  assert(fs.existsSync(py), "未找到 GPT-SoVITS 运行环境，请检查安装目录");
-  const tools = "E:\\Codex\\Tools\\apps\\ffmpeg\\9.0.2\\bin";
+
+function resolveEngineDir(d) {
+  if (!d) return "";
+  if (fs.existsSync(p.join(d, "runtime", "python.exe"))) return d;
+  if (fs.existsSync(d)) {
+    try {
+      const sub = fs
+        .readdirSync(d)
+        .find((x) => fs.existsSync(p.join(d, x, "runtime", "python.exe")));
+      if (sub) return p.join(d, sub);
+    } catch {}
+  }
+  return "";
+}
+
+function engine() {
+  for (const cand of candidateEngineRoots()) {
+    const found = resolveEngineDir(cand);
+    if (found) return found;
+  }
+  return options().engine || p.join("E:\\AI-Tools", "GPT-SoVITS-V5");
+}
+
+function ffmpegSearchDirs(engineDir) {
+  const opt = options();
+  const candidates = [
+    opt.ffmpeg,
+    process.env.STUDIO_FFMPEG,
+    p.join(root, "ffmpeg"),
+    p.join(root, "ffmpeg", "bin"),
+    engineDir,
+    engineDir && p.join(engineDir, "ffmpeg"),
+    engineDir && p.join(engineDir, "ffmpeg", "bin"),
+    engineDir && p.join(engineDir, "runtime"),
+    engineDir && p.join(engineDir, "runtime", "Library", "bin"),
+    "E:\\Codex\\Tools\\apps\\ffmpeg\\9.0.2\\bin",
+  ].filter(Boolean);
+  return candidates.filter((dir) => {
+    try {
+      return fs.existsSync(p.join(dir, "ffmpeg.exe"));
+    } catch {
+      return false;
+    }
+  });
+}
+
+function hasFfmpegInEnv(extraDirs = []) {
+  if (extraDirs.length > 0) return true;
+  const pathDirs = (process.env.PATH || "").split(";").filter(Boolean);
+  return pathDirs.some((dir) => {
+    try {
+      return fs.existsSync(p.join(dir, "ffmpeg.exe"));
+    } catch {
+      return false;
+    }
+  });
+}
+
+function workerEnv(dir, py) {
+  const ffDirs = ffmpegSearchDirs(dir);
   const env = {
     ...process.env,
     STUDIO_DATA: data,
     PYTHONUTF8: "1",
     PYTHONDONTWRITEBYTECODE: "1",
-    PATH: [tools, p.dirname(py), process.env.PATH].join(";"),
+    PATH: [...ffDirs, p.dirname(py), process.env.PATH].filter(Boolean).join(";"),
   };
   delete env.PYTHONPATH;
   delete env.PYTHONHOME;
-  const fd = file === "service" ? fs.openSync(logPath, "a") : null;
-  const proc = spawn(
-    py,
-    [
-      "-I",
-      "-B",
-      "-X",
-      "utf8",
-      "-u",
-      p.join(root, "Backend", file + ".py"),
-      ...args,
-    ],
-    {
-      cwd: dir,
-      env,
-      windowsHide: true,
-      stdio: fd === null ? "pipe" : ["pipe", fd, fd],
-    },
-  );
-  if (fd !== null) fs.closeSync(fd);
-  proc.stdin.on("error", () => {});
-  proc.stdin.end(JSON.stringify(info));
+  return env;
+}
+
+function attachStudioStreams(proc, cb) {
   for (const stream of [proc.stdout, proc.stderr].filter(Boolean)) {
     let partial = "";
     stream.setEncoding("utf8");
@@ -118,7 +151,144 @@ function launch(file, args, info, cb) {
     });
   }
   proc.on("error", (err) => log(String(err)));
+}
+
+function launch(file, args, info, cb) {
+  const dir = engine(),
+    py = p.join(dir, "runtime", "python.exe");
+  assert(fs.existsSync(py), "未找到 GPT-SoVITS 运行环境，请检查安装目录");
+  const env = workerEnv(dir, py);
+  const fd = file === "service" ? fs.openSync(logPath, "a") : null;
+  const proc = spawn(
+    py,
+    [
+      "-I",
+      "-B",
+      "-X",
+      "utf8",
+      "-u",
+      p.join(root, "Backend", file + ".py"),
+      ...args,
+    ],
+    {
+      cwd: dir,
+      env,
+      windowsHide: true,
+      stdio: fd === null ? "pipe" : ["pipe", fd, fd],
+    },
+  );
+  if (fd !== null) fs.closeSync(fd);
+  proc.stdin.on("error", () => {});
+  if (info !== undefined) proc.stdin.end(JSON.stringify(info));
+  attachStudioStreams(proc, cb);
   return proc;
+}
+
+let daemon = null;
+const DAEMON_OPS = new Set([
+  "ping",
+  "cuePreview",
+  "lexiconPreview",
+  "splitText",
+  "info",
+  "preview",
+  "models",
+  "inspect",
+  "tts",
+  "qualityCheck",
+]);
+
+async function stopDaemon() {
+  const cur = daemon;
+  daemon = null;
+  if (!cur) return;
+  for (const [, entry] of cur.pending) {
+    entry.onClose();
+  }
+  cur.pending.clear();
+  try {
+    cur.proc.stdin.end();
+  } catch {}
+  await kill(cur.proc);
+}
+
+function ensureDaemon() {
+  const dir = engine(),
+    py = p.join(dir, "runtime", "python.exe");
+  assert(fs.existsSync(py), "未找到 GPT-SoVITS 运行环境，请检查安装目录");
+  if (
+    daemon &&
+    daemon.dir === dir &&
+    daemon.proc.exitCode === null &&
+    !daemon.proc.killed
+  ) {
+    return daemon;
+  }
+  if (daemon) {
+    void stopDaemon();
+  }
+  const pending = new Map();
+  const proc = spawn(
+    py,
+    [
+      "-I",
+      "-B",
+      "-X",
+      "utf8",
+      "-u",
+      p.join(root, "Backend", "worker.py"),
+      "--daemon",
+    ],
+    {
+      cwd: dir,
+      env: workerEnv(dir, py),
+      windowsHide: true,
+      stdio: "pipe",
+    },
+  );
+  proc.stdin.on("error", () => {});
+  attachStudioStreams(proc, (msg) => {
+    if (msg.id && pending.has(msg.id)) {
+      pending.get(msg.id).onMessage(msg);
+      return;
+    }
+    if (pending.size === 1) {
+      const only = pending.values().next().value;
+      only.onMessage(msg);
+    }
+  });
+  const stateObj = { dir, proc, pending, seq: 0 };
+  proc.on("close", () => {
+    if (daemon === stateObj) daemon = null;
+    for (const [, entry] of pending) entry.onClose();
+    pending.clear();
+  });
+  daemon = stateObj;
+  return stateObj;
+}
+
+function resolveAlignmentDir() {
+  const core = get("coreState", null) || get("state", {}) || {};
+  const asr = core.asr || {};
+  const candidates = [
+    asr["large-v3-turbo"],
+    p.join(data, "Models", "Audio", "faster-whisper-large-v3-turbo"),
+    asr["large-v3"],
+    asr["large-v2"],
+    asr["medium"],
+    asr["medium.en"],
+    asr.asr === "Faster Whisper" ? asr.asrDir : "",
+  ];
+  for (const cand of candidates) {
+    if (
+      typeof cand === "string" &&
+      /^[a-z]:[\\/]/i.test(cand) &&
+      fs.existsSync(p.join(cand, "model.bin"))
+    ) {
+      return local(cand);
+    }
+  }
+  return "";
 }
 const port = () =>
   Math.min(65535, Math.max(1024, Number(options().port) || 9872));
@@ -359,9 +529,12 @@ function retainedAudio(state) {
   for (const row of state.rows || []) add(row.path);
   for (const project of state.projects || [])
     for (const row of project.rows || []) add(row.path);
+  for (const vp of state.voiceoverProjects || [])
+    for (const q of vp.queue || []) if (q.result?.path) add(q.result.path);
   for (const voice of state.voices || []) {
     add(voice.path);
     for (const ref of voice.extra || []) add(ref);
+    for (const em of voice.emotions || []) add(em.path);
   }
   return retained;
 }
@@ -758,6 +931,8 @@ async function run(o, internal = false) {
     "inspect",
     "splitText",
     "cuePreview",
+    "lexiconPreview",
+    "qualityCheck",
     "trainCheck",
   ].includes(o.op);
   if (!light)
@@ -804,19 +979,14 @@ async function run(o, internal = false) {
       "当前服务未注册该权重。请用声屿启动或重启引擎以加载新增模型",
     );
     if (!o.loadOnly) {
-      // Pick the same previously configured offline model as local ASR, never a download.
-      const aligned =
-        o.pauseMode === "natural" &&
-        /[【\[]/.test(o.text) &&
-        get("state", {}).asr?.["large-v3-turbo"];
+      // Pick any configured offline Whisper model for natural pause alignment, never a download.
       o.alignmentDir =
-        typeof aligned === "string" &&
-        /^[a-z]:[\\/]/i.test(aligned) &&
-        fs.existsSync(p.join(aligned, "model.bin"))
-          ? local(aligned)
+        o.pauseMode === "natural" && /[【\[]/.test(o.text)
+          ? resolveAlignmentDir()
           : "";
       audioFile(o.voice.path);
       o.voice.extra?.forEach(audioFile);
+      o.voice.emotions?.forEach((em) => em?.path && audioFile(em.path));
     }
     o.port = port();
     o.fast = fast;
@@ -829,7 +999,63 @@ async function run(o, internal = false) {
       !active && (internal || (!serviceLock && !lifecycle.locked)),
       "有任务在运行",
     );
-  const job = { op: o.op, cancelled: false };
+  const job = { op: o.op, cancelled: false, viaDaemon: DAEMON_OPS.has(o.op) };
+  if (job.viaDaemon) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let d;
+      try {
+        d = ensureDaemon();
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      const reqId = `req-${++d.seq}-${Date.now()}`;
+      job.proc = d.proc;
+      if (!light) active = job;
+      const finish = (ok, val) => {
+        if (settled) return;
+        settled = true;
+        d.pending.delete(reqId);
+        if (active === job) active = null;
+        if (pair) {
+          loaded = !ok || job.cancelled ? ["", ""] : pair;
+          if (owned)
+            put("service", {
+              appId: epoch,
+              key: ownerKey,
+              port: port(),
+              loaded,
+            });
+          send({ service: state() });
+        }
+        if (job.cancelled) resolve(null);
+        else if (ok) resolve(val);
+        else reject(val);
+      };
+      d.pending.set(reqId, {
+        onMessage(msg) {
+          if (msg.result !== undefined) finish(true, msg.result);
+          else if (msg.error) finish(false, Error(msg.error));
+          else if (!light) {
+            const { id, ...rest } = msg;
+            send(rest);
+          }
+        },
+        onClose() {
+          finish(false, Error("任务异常退出，请查看日志"));
+        },
+      });
+      try {
+        d.proc.stdin.write(
+          JSON.stringify({ id: reqId, payload: o }) + "\n",
+          "utf8",
+        );
+      } catch (err) {
+        finish(false, err);
+      }
+    });
+  }
   return new Promise((resolve, reject) => {
     let result, err;
     const proc = (job.proc = launch("worker", [], o, (msg) => {
@@ -863,7 +1089,8 @@ async function cancel() {
       headers: { "content-type": "application/json" },
       body: '{"data":[]}',
     }).catch(() => {});
-  await kill(job.proc);
+  if (job.viaDaemon) await stopDaemon();
+  else await kill(job.proc);
 }
 function size(d) {
   let n = 0;
@@ -918,15 +1145,22 @@ function bootstrap() {
     const dir = p.join(data, "Models", "Audio", name);
     if (fs.existsSync(p.join(dir, file))) audioModels[key] = dir;
   }
+  const engDir = engine();
+  const ffDirs = ffmpegSearchDirs(engDir);
   return {
     s,
     service: state(),
     audioModels,
+    diagnostics: {
+      hasEngine: fs.existsSync(p.join(engDir, "runtime", "python.exe")),
+      hasFfmpeg: hasFfmpegInEnv(ffDirs),
+      alignmentDir: resolveAlignmentDir(),
+    },
     // Used when reopening an idle, manually stopped session after an upgrade.
     keepOffline: process.argv.includes("--keep-inference-offline"),
-    uvr: fs.existsSync(p.join(engine(), "tools/uvr5/uvr5_weights"))
+    uvr: fs.existsSync(p.join(engDir, "tools/uvr5/uvr5_weights"))
       ? fs
-          .readdirSync(p.join(engine(), "tools/uvr5/uvr5_weights"))
+          .readdirSync(p.join(engDir, "tools/uvr5/uvr5_weights"))
           .filter((x) => /\.(pth|ckpt)$|^onnx/.test(x))
           .map((x) => x.replace(/\.(pth|ckpt)$/, ""))
       : [],
@@ -950,6 +1184,9 @@ async function command(op, a, win) {
       return bootstrap();
     case "save":
       put("state", a);
+      return true;
+    case "saveSlice":
+      storage.saveSlices(a);
       return true;
     case "status":
       return state();
@@ -1170,9 +1407,10 @@ async function command(op, a, win) {
     }
     case "move": {
       assert(!active && !owned, "请先停止声屿引擎");
+      await stopDaemon();
       let d = p.join(local(a), "VoiceStudioData");
       assert(!within(data, d) && !fs.existsSync(d), "请选择其他空目录");
-      db.exec("PRAGMA wal_checkpoint(FULL)");
+      storage.checkpoint();
       await fs.promises.cp(data, d, {
         recursive: true,
         filter: (f) =>
@@ -1180,11 +1418,9 @@ async function command(op, a, win) {
             p.basename(f),
           ),
       });
-      let db2 = new DatabaseSync(p.join(d, "Database", "studio.db"));
-      db2
-        .prepare("UPDATE settings SET v=replace(v,?,?)")
-        .run(JSON.stringify(data).slice(1, -1), JSON.stringify(d).slice(1, -1));
-      db2.close();
+      let migrated = openStorage(p.join(d, "Database", "studio.db"));
+      migrated.replacePaths(data, d);
+      migrated.close();
       fs.writeFileSync(loc, JSON.stringify({ data: d }));
       return d;
     }
@@ -1203,6 +1439,7 @@ module.exports = {
     const finishing = lifecycle.shutdown();
     if (!lifecycle.restoring) await cancel();
     await finishing;
+    await stopDaemon();
     if (owned && options().release !== false) {
       active = null;
       await stop();

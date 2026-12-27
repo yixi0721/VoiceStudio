@@ -63,6 +63,12 @@ import {
   extraWeights,
   chooseVoice,
   fileName,
+  saveVoiceoverProject,
+  createVoiceoverProject,
+  switchVoiceoverProject,
+  deleteVoiceoverProject,
+  exportVoiceoverProject,
+  importVoiceoverProject,
 } from "./store";
 import {
   Icon,
@@ -87,6 +93,94 @@ function saveProject() {
   update();
 }
 export function ExtraDialogs() {
+  if (u.modal === "配音工程") {
+    const projects = s.voiceoverProjects || [];
+    return (
+      <>
+        <Field
+          o={s}
+          k="projectName"
+          name="当前工程"
+          placeholder="默认工程"
+        />
+        <Row>
+          <button
+            onClick={() => {
+              saveVoiceoverProject(s.projectName);
+              toast("工程已保存");
+              modal("");
+            }}
+          >
+            <Save />
+            保存工程
+          </button>
+          <button
+            onClick={() => {
+              createVoiceoverProject();
+              toast("已新建配音工程");
+              modal("");
+            }}
+          >
+            <Plus />
+            新建工程
+          </button>
+          <button onClick={() => exportVoiceoverProject()}>
+            <Download />
+            导出
+          </button>
+          <button
+            onClick={async () => {
+              await importVoiceoverProject();
+              modal("");
+            }}
+          >
+            <Upload />
+            导入
+          </button>
+        </Row>
+        <div className="scroll" style={{ maxHeight: "42vh" }}>
+          {projects.map((vp) => (
+            <div
+              key={vp.id}
+              className={
+                "line " + (vp.id === s.activeProjectId ? "active" : "")
+              }
+            >
+              <button
+                className="flex"
+                style={{ justifyContent: "flex-start" }}
+                onClick={() => {
+                  switchVoiceoverProject(vp.id);
+                  modal("");
+                  toast("已切换至 " + vp.name);
+                }}
+              >
+                <div style={{ textAlign: "left", minWidth: 0 }}>
+                  <b>{vp.name}</b>
+                  <small>
+                    {(vp.queue?.length || 0) + " 条批量"} ·{" "}
+                    {(vp.draft || "").slice(0, 24) || "空草稿"}
+                  </small>
+                </div>
+              </button>
+              {projects.length > 1 && (
+                <Icon
+                  i={Trash2}
+                  label="删除工程"
+                  on={() => deleteVoiceoverProject(vp.id)}
+                />
+              )}
+            </div>
+          ))}
+          {!projects.length && (
+            <small style={{ padding: "10px 2px" }}>
+              保存后可在此快速切换多套文案与批量配音队列。
+            </small>
+          )}
+        </div>
+      </>
+    );
+  }
   if (u.modal === "数据集管理")
     return (
       <>
@@ -473,6 +567,15 @@ export function SettingsPage() {
           <>
             <Dir name="GPT-SoVITS 安装目录" o={o} k="engine" />
             <p className="path">{st.dir}</p>
+            <Dir name="FFmpeg 目录（可选）" o={o} k="ffmpeg" />
+            <small>
+              环境检测：引擎{" "}
+              {u.diagnostics?.hasEngine ? "已就绪" : "未找到 runtime/python.exe"}{" "}
+              · FFmpeg {u.diagnostics?.hasFfmpeg ? "可用" : "未检测到（请配置或加入 PATH）"}
+              {u.diagnostics?.alignmentDir
+                ? " · 自然停顿对齐模型已启用"
+                : ""}
+            </small>
             <Field
               name="默认模型"
               o={s.tts}

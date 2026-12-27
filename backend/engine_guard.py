@@ -11,9 +11,28 @@ import psutil
 ROOT = Path.cwd().resolve()
 SCRIPT = ROOT / "local_tts.py"
 PYTHON = ROOT / "runtime" / "python.exe"
-# Fingerprint of the reviewed V5 loopback launcher, ignoring BOM and line endings.
-LAUNCHER = "fec9a0ec1cac9cea43df820f1eaf7846f5a00391a2a4c5df9807e03b83b6e293"
+# Reviewed loopback launcher fingerprints, ignoring BOM and line endings.
+TRUSTED_LAUNCHERS = {
+    "fec9a0ec1cac9cea43df820f1eaf7846f5a00391a2a4c5df9807e03b83b6e293",
+}
 UNKNOWN = "无法确认这是本机原版配音服务，已保留进程。请先在原启动器中停止。"
+
+
+def _allowed_hashes():
+    allowed = set(TRUSTED_LAUNCHERS)
+    data_dir = os.environ.get("STUDIO_DATA")
+    if data_dir:
+        extra_file = Path(data_dir) / "Config" / "trusted_launchers.json"
+        if extra_file.is_file():
+            try:
+                items = json.loads(extra_file.read_text(encoding="utf8"))
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, str) and len(item) == 64:
+                            allowed.add(item.lower())
+            except Exception:
+                pass
+    return allowed
 
 
 def require(value, message=UNKNOWN):
@@ -24,7 +43,7 @@ def require(value, message=UNKNOWN):
 def trusted_launcher():
     require(SCRIPT.is_file() and SCRIPT.resolve().parent == ROOT)
     content = SCRIPT.read_text(encoding="utf-8-sig").strip().encode()
-    require(hashlib.sha256(content).hexdigest() == LAUNCHER)
+    require(hashlib.sha256(content).hexdigest() in _allowed_hashes())
     require(Path(sys.executable).resolve() == PYTHON.resolve())
 
 

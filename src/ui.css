@@ -306,6 +306,24 @@ header button {
   opacity: 0.42;
   padding: 0 3px;
 }
+.crumb .projectSwitch {
+  display: inline-flex;
+  vertical-align: middle;
+  min-height: 28px;
+  padding: 0 8px 0 4px;
+  margin-left: 2px;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+  border-radius: 7px;
+}
+.crumb .projectSwitch b {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
 header .icon {
   width: 50px !important;
   height: 100%;

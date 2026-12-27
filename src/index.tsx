@@ -619,6 +619,17 @@ function App() {
             </>
           )}
           {items[n]}
+          {n < 2 && (
+            <button
+              className="projectSwitch"
+              title="切换或管理配音工程"
+              onClick={() => modal("配音工程")}
+            >
+              <span>/</span>
+              <b>{s.projectName || "默认工程"}</b>
+              <ChevronDown size={14} />
+            </button>
+          )}
         </div>
         <NavControls />
         <Icon

@@ -1,5 +1,13 @@
-import sys, os, json, re, shutil, subprocess, time, uuid
+import sys, os, json, re, shutil, subprocess, time, uuid, wave
 from pathlib import Path
+
+_CURRENT_REQ_ID = None
+_DURATION_CACHE = {}
+
+
+def set_request_id(req_id):
+    global _CURRENT_REQ_ID
+    _CURRENT_REQ_ID = req_id
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path.cwd()
@@ -37,6 +45,8 @@ def check(ok, msg):
 
 
 def send(**data):
+    if _CURRENT_REQ_ID is not None and "id" not in data:
+        data = {"id": _CURRENT_REQ_ID, **data}
     print("\n@studio " + json.dumps(data, ensure_ascii=False), flush=True)
 
 
@@ -85,21 +95,55 @@ def ff(*args):
 
 
 def duration(p):
-    return float(
-        run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "csv=p=0",
-                p,
-            ],
-            True,
-        ).strip()
-    )
+    target = Path(p)
+    try:
+        st = target.stat()
+        cache_key = (str(target.resolve()), st.st_mtime_ns, st.st_size)
+        cached = _DURATION_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    except OSError:
+        cache_key = None
+
+    dur = None
+    if target.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(target), "rb") as wf:
+                rate = wf.getframerate()
+                if rate > 0:
+                    dur = wf.getnframes() / float(rate)
+        except Exception:
+            dur = None
+    if dur is None:
+        try:
+            import soundfile as sf
+
+            inf = sf.info(str(target))
+            if inf.samplerate > 0 and inf.frames >= 0:
+                dur = inf.frames / float(inf.samplerate)
+        except Exception:
+            dur = None
+    if dur is None:
+        dur = float(
+            run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "csv=p=0",
+                    p,
+                ],
+                True,
+            ).strip()
+        )
+    if cache_key is not None:
+        if len(_DURATION_CACHE) > 2048:
+            _DURATION_CACHE.clear()
+        _DURATION_CACHE[cache_key] = dur
+    return dur
 
 
 def info(path):
