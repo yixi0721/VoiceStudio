@@ -64,6 +64,7 @@ import {
   jump,
   clone,
   pick,
+  parentDirectory,
   uid,
   fileName,
   title,
@@ -138,7 +139,9 @@ export async function importAudio(files = null, n = s.page) {
   }
 }
 async function folder() {
-  const f = await pick("folder");
+  const inputs = s.page === 7 || s.page === 8 ? s.rows : s.inputs[s.page];
+  const selected = inputs?.[u.cursor] || inputs?.[0];
+  const f = await pick("folder", parentDirectory(selected?.path));
   if (f) importAudio(await call("files", f));
 }
 function chooseInputs() {
@@ -653,7 +656,12 @@ export function ToolSide() {
         <Box>
           <Output o={o} />
           {!["转码", "降噪", "FRCRN"].includes(o.mode) && o.stem !== "人声" && (
-            <Dir name="伴奏目录" o={o} k="otherOutput" />
+            <Dir
+              name="伴奏目录"
+              o={o}
+              k="otherOutput"
+              fallbackPath={o.output || u.service.data + "\\Outputs"}
+            />
           )}
         </Box>
       </>
@@ -763,7 +771,7 @@ export function ToolSide() {
           <button
             className="field"
             onClick={async () => {
-              const dir = await pick("folder");
+              const dir = await pick("folder", a.asrDir);
               if (!dir) return;
               if (!(await call("checkAsr", { dir })))
                 throw Error("目录中未找到识别权重");
@@ -1451,8 +1459,18 @@ export function DatasetSide() {
       </Box>
       <Fold>
         <Field name="目标版本" o={t} k="version" list={trainable} />
-        <Dir name="BERT" o={t} k="bert" />
-        <Dir name="HuBERT" o={t} k="hubert" />
+        <Dir
+          name="BERT"
+          o={t}
+          k="bert"
+          fallbackPath={u.service.dir + "\\GPT_SoVITS\\pretrained_models\\chinese-roberta-wwm-ext-large"}
+        />
+        <Dir
+          name="HuBERT"
+          o={t}
+          k="hubert"
+          fallbackPath={u.service.dir + "\\GPT_SoVITS\\pretrained_models\\chinese-hubert-base"}
+        />
         <Dir name="预训练 S2G" type="weight" o={t} k="s2" />
         <button data-import onClick={loadLabels}>
           导入标注

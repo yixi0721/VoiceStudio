@@ -1331,9 +1331,19 @@ export function SettingsPage() {
         )}
         {u.mainTab === 1 && (
           <>
-            <Dir name="GPT-SoVITS 安装目录" o={o} k="engine" />
+            <Dir
+              name="GPT-SoVITS 安装目录"
+              o={o}
+              k="engine"
+              fallbackPath={st.dir}
+            />
             <p className="path">{st.dir}</p>
-            <Dir name="FFmpeg 目录（可选）" o={o} k="ffmpeg" />
+            <Dir
+              name="FFmpeg 目录（可选）"
+              o={o}
+              k="ffmpeg"
+              fallbackPath={u.diagnostics?.ffmpegDir}
+            />
             <small>
               环境检测：引擎{" "}
               {u.diagnostics?.hasEngine ? "已就绪" : "未找到 runtime/python.exe"}{" "}
@@ -1528,13 +1538,19 @@ export function SettingsPage() {
         {u.mainTab === 3 && (
           <>
             {[
-              ["voices", "音色"],
-              ["output", "配音输出"],
-              ["training", "训练数据"],
-              ["models", "训练权重"],
-              ["downloadDir", "模型下载"],
-            ].map(([k, n]) => (
-              <Dir key={k} name={n + "目录"} o={o} k={k} />
+              ["voices", "音色", path("Voices")],
+              ["output", "配音输出", path("Outputs")],
+              ["training", "训练数据", path("Training")],
+              ["models", "训练权重", path("Models")],
+              ["downloadDir", "模型下载", o.models || path("Models\\Downloads")],
+            ].map(([k, n, fallbackPath]) => (
+              <Dir
+                key={k}
+                name={n + "目录"}
+                o={o}
+                k={k}
+                fallbackPath={fallbackPath}
+              />
             ))}
             <Field
               name="默认格式"
@@ -1557,7 +1573,7 @@ export function SettingsPage() {
               </button>
               <button
                 onClick={async () => {
-                  let d = await pick("folder");
+                  let d = await pick("folder", path(".."));
                   if (
                     d &&
                     (await confirmAction({
@@ -1654,7 +1670,7 @@ export function SettingsPage() {
               <button
                 data-intent="danger"
                 onClick={async () => {
-                  let f = await pick("folder");
+                  let f = await pick("folder", path("Backups"));
                   if (
                     f &&
                     (await confirmAction({

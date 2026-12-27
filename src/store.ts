@@ -572,9 +572,22 @@ export function changeVersion(o, v) {
   });
   update();
 }
-export const choose = (type = "audio", multi = false) =>
-  call("pick", { type, multi });
-export const pick = async (type = "audio") => (await choose(type))[0];
+export function parentDirectory(path = "") {
+  if (typeof path !== "string") return "";
+  const separator = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  return path.slice(0, separator + 1);
+}
+export const choose = (
+  type = "audio",
+  multi = false,
+  defaultPath?: string,
+  fallbackPath?: string,
+) => call("pick", { type, multi, defaultPath, fallbackPath });
+export const pick = async (
+  type = "audio",
+  defaultPath?: string,
+  fallbackPath?: string,
+) => (await choose(type, false, defaultPath, fallbackPath))[0];
 export async function gpu() {
   if (document.hidden && u.ready) return;
   u.gpu = await call("gpu");
@@ -1222,6 +1235,13 @@ export async function init() {
   const lexDefaults = s.lexiconOpt;
   Object.assign(s, b.s);
   s.opt = { ...defaults, ...s.opt };
+  // Older output controls stored the directory under the missing key "undefined".
+  for (const o of [s.media, s.slice]) {
+    if (typeof o?.undefined === "string") {
+      o.output ||= o.undefined;
+      delete o.undefined;
+    }
+  }
   s.lexiconOpt = { ...lexDefaults, ...(s.lexiconOpt || {}) };
   s.voiceoverProjects ??= [];
   s.lexicon ??= [];

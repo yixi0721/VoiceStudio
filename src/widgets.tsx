@@ -33,6 +33,7 @@ import {
   toast,
   choose,
   pick,
+  parentDirectory,
   modal,
   task,
   sec,
@@ -177,18 +178,27 @@ export function Field({
     </label>
   );
 }
-export function Dir({ o, k, name = "输出目录", type = "folder" }: any) {
+export function Dir({
+  o,
+  k = "output",
+  name = "输出目录",
+  type = "folder",
+  fallbackPath = k === "output" ? u.service.data + "\\Outputs" : "",
+}: any) {
+  const current = typeof o[k] === "string" ? o[k] : "";
+  const path = current || fallbackPath;
   return (
     <button
       className="field dir"
-      title={o[k]}
+      title={path}
       onClick={async () => {
-        let f = await pick(type);
+        const dir = type === "folder" ? current : parentDirectory(current);
+        const f = await pick(type, dir, fallbackPath);
         if (f) set(o, k, f);
       }}
     >
       <span>{name}</span>
-      <small>{o[k]?.split("\\").pop() || "选择"}</small>
+      <small>{path?.split(/[\\/]/).pop() || path || "选择"}</small>
       <FolderOpen size={15} />
     </button>
   );

@@ -123,16 +123,16 @@ function ffmpegSearchDirs(engineDir) {
   });
 }
 
-function hasFfmpegInEnv(extraDirs = []) {
-  if (extraDirs.length > 0) return true;
+function resolveFfmpegDir(extraDirs = []) {
+  if (extraDirs.length > 0) return extraDirs[0];
   const pathDirs = (process.env.PATH || "").split(";").filter(Boolean);
-  return pathDirs.some((dir) => {
+  return pathDirs.find((dir) => {
     try {
       return fs.existsSync(p.join(dir, "ffmpeg.exe"));
     } catch {
       return false;
     }
-  });
+  }) || "";
 }
 
 function workerEnv(dir, py) {
@@ -605,6 +605,17 @@ function local(f) {
     "请选择本机文件",
   );
   return p.resolve(f);
+}
+function pickDirectory(...candidates) {
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || !candidate.trim()) continue;
+    try {
+      const dir = local(candidate);
+      if (fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return dir;
+    } catch {
+      // An old setting may refer to a disconnected drive or an inaccessible folder.
+    }
+  }
 }
 const within = (d, f) => {
   let r = p.relative(d, f);
@@ -1501,7 +1512,7 @@ function bootstrap() {
     }
   }
   const engDir = engine();
-  const ffDirs = ffmpegSearchDirs(engDir);
+  const ffmpegDir = resolveFfmpegDir(ffmpegSearchDirs(engDir));
   const bootOpt = s.opt || {};
   if (bootOpt.localApiEnabled) {
     localApi.start(bootOpt.localApiPort || 9882).catch((e) => log(e.message));
@@ -1516,7 +1527,8 @@ function bootstrap() {
     defaultDownloadDir: defaultDownloadDir(),
     diagnostics: {
       hasEngine: fs.existsSync(p.join(engDir, "runtime", "python.exe")),
-      hasFfmpeg: hasFfmpegInEnv(ffDirs),
+      hasFfmpeg: !!ffmpegDir,
+      ffmpegDir,
       alignmentDir: resolveAlignmentDir(),
     },
     // Used when reopening an idle, manually stopped session after an upgrade.
@@ -1654,8 +1666,10 @@ async function command(op, a, win) {
     case "pick": {
       const folder = a.type === "folder";
       const key = "lastPick-" + a.type;
+      // Each field has its own directory. History is only a fallback.
+      const defaultPath = pickDirectory(a.defaultPath, a.fallbackPath, get(key));
       const r = await dialog.showOpenDialog(win, {
-        defaultPath: get(key, undefined),
+        ...(defaultPath ? { defaultPath } : {}),
         properties: [
           folder ? "openDirectory" : "openFile",
           ...(a.multi ? ["multiSelections"] : []),
