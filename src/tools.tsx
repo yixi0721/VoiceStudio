@@ -64,6 +64,7 @@ import {
   jump,
   clone,
   pick,
+  parentDirectory,
   uid,
   fileName,
   title,
@@ -81,6 +82,9 @@ import {
   exportBox,
   cancel,
   extraWeights,
+  openModelDownloader,
+  selectAsrEngine,
+  selectAsrDevice,
 } from "./store";
 import {
   Icon,
@@ -137,7 +141,9 @@ export async function importAudio(files = null, n = s.page) {
   }
 }
 async function folder() {
-  const f = await pick("folder");
+  const inputs = s.page === 7 || s.page === 8 ? s.rows : s.inputs[s.page];
+  const selected = inputs?.[u.cursor] || inputs?.[0];
+  const f = await pick("folder", parentDirectory(selected?.path));
   if (f) importAudio(await call("files", f));
 }
 function chooseInputs() {
@@ -397,6 +403,8 @@ async function process(n) {
   const src = s.inputs[n],
     files = src.map((x) => x.path);
   if (!files.length) return;
+  if (n === 4 && o.mode === "FRCRN" && !u.audioModels.FRCRN)
+    return toast("FRCRN 降噪模型不可用，请重新获取或选择其他处理方式");
   if (n === 6 && o.asr !== "达摩" && !o.asrDir)
     throw Error("尚未配置本地识别权重，请选择模型文件夹");
   if (n === 5 && o.points.length && files.length > 1) {
@@ -600,7 +608,11 @@ export function ToolSide() {
             k="mode"
             list={[
               ...u.uvr.map((x) => [x, names[x] || x]),
-              ...(u.audioModels?.FRCRN ? [["FRCRN", "FRCRN · 语音降噪"]] : []),
+              ...(u.audioModels?.FRCRN
+                ? [["FRCRN", "FRCRN · 语音降噪"]]
+                : o.mode === "FRCRN"
+                  ? [["FRCRN", "FRCRN · 模型缺失"]]
+                  : []),
               ["降噪", "频谱降噪"],
               "转码",
             ]}
@@ -639,11 +651,25 @@ export function ToolSide() {
             )
           )}
         </Box>
+      {!u.audioModels?.FRCRN && (
+        <button
+          className="outline"
+          onClick={() => openModelDownloader("speech_frcrn_ans_cirm_16k")}
+        >
+          <Download />
+          一键获取 FRCRN 神经网络降噪模型
+        </button>
+      )}
         <h3>音频输出</h3>
         <Box>
           <Output o={o} />
           {!["转码", "降噪", "FRCRN"].includes(o.mode) && o.stem !== "人声" && (
-            <Dir name="伴奏目录" o={o} k="otherOutput" />
+            <Dir
+              name="伴奏目录"
+              o={o}
+              k="otherOutput"
+              fallbackPath={o.output || u.service.data + "\\Outputs"}
+            />
           )}
         </Box>
       </>
@@ -685,12 +711,7 @@ export function ToolSide() {
           k="asr"
           name="引擎"
           list={asrs}
-          on={(v) => {
-            a.asr = v;
-            a.language = v === "达摩" ? "zh" : "auto";
-            a.asrDir = a[v === "Faster Whisper" ? a.size : v] || "";
-            update();
-          }}
+          on={selectAsrEngine}
         />
         <Field
           o={a}
@@ -722,17 +743,20 @@ export function ToolSide() {
                 : ["auto", "zh", "en", "ja", "ko", "yue"]
           }
         />
-        <Field o={a} k="device" name="设备" list={["cpu", "cuda"]} />
+        <Field
+          o={a}
+          k="device"
+          name="设备"
+          list={["cpu", "cuda"]}
+          on={selectAsrDevice}
+        />
         {a.asr === "Faster Whisper" && (
           <>
             <Field
               o={a}
               k="size"
               name="尺寸"
-              on={(v) => {
-                a.asrDir = a[v] || "";
-                set(a, "size", v);
-              }}
+              on={(v) => selectAsrEngine("Faster Whisper", v)}
               list={[
                 "medium",
                 "medium.en",
@@ -745,7 +769,11 @@ export function ToolSide() {
               name="精度"
               o={a}
               k="precision"
-              list={["float32", "float16", "int8"]}
+              list={
+                a.device === "cpu"
+                  ? ["float32", "int8"]
+                  : ["float32", "float16", "int8"]
+              }
             />
           </>
         )}
@@ -753,7 +781,7 @@ export function ToolSide() {
           <button
             className="field"
             onClick={async () => {
-              const dir = await pick("folder");
+              const dir = await pick("folder", a.asrDir);
               if (!dir) return;
               if (!(await call("checkAsr", { dir })))
                 throw Error("目录中未找到识别权重");
@@ -780,6 +808,23 @@ export function ToolSide() {
                 (a.size === "large-v3-turbo" ? " · 1.62 GB" : " · 预留 4 GB"),
             }[a.asr]}
       </small>
+      {a.asr !== "达摩" && !a.asrDir && (
+        <button
+          className="outline"
+          onClick={() =>
+            openModelDownloader(
+              a.asr === "SenseVoice"
+                ? "SenseVoiceSmall"
+                : a.asr === "Fun-ASR-Nano"
+                  ? "Fun-ASR-Nano-2512"
+                  : "faster-whisper-large-v3-turbo",
+            )
+          }
+        >
+          <Download />
+          去下载器一键获取该识别模型
+        </button>
+      )}
     </>
   );
 }
@@ -857,10 +902,46 @@ export async function loadLabels(file?: any) {
   });
   add(rows.map((r, i) => ({ ...r, ...infos[i], id: uid() })));
 }
+export async function auditDataset() {
+  if (!s.rows.length || u.busy) return;
+  await task(
+    {
+      op: "qualityCheck",
+      rows: s.rows.map((r: any) => ({
+        id: r.id,
+        path: r.path,
+        text: r.text,
+        language: r.language,
+      })),
+    },
+    "数据集音频体检",
+    (res) => {
+      if (!res?.items) return;
+      const byId = new Map<string, any>(
+        res.items.map((it: any) => [String(it.id), it]),
+      );
+      for (const row of s.rows) {
+        const hit = byId.get(String(row.id));
+        if (hit) {
+          row.issues = hit.issues || [];
+          row.metrics = hit.metrics || {};
+        }
+      }
+      update("rows");
+      toast(
+        res.flagged
+          ? `体检完成：检出 ${res.flagged} / ${res.total} 条需复核片段`
+          : `体检通过：全部 ${res.total} 条片段指标正常`,
+      );
+    },
+  );
+}
+
 export function Dataset() {
   const a = s.rows,
     edit = s.page === 7,
-    total = a.reduce((n, r) => n + r.duration, 0);
+    total = a.reduce((n, r) => n + r.duration, 0),
+    issueCount = a.filter((r) => r.issues?.length).length;
   let r = a[u.cursor];
   return (
     <div className="pad stack data">
@@ -869,15 +950,25 @@ export function Dataset() {
           <button title="切换数据集" onClick={() => modal("数据集管理")}>
             <Folder size={25} />
             <div>
-              <strong>{s.train.exp}</strong>
+              <strong>{s.train.exp.trim() || "未命名实验"}</strong>
               <small>
                 {a.length} 个片段　·　{sec(total).padStart(5, "0")}
+                {issueCount ? `　·　${issueCount} 条体检提示` : ""}
               </small>
             </div>
             <ChevronDown />
           </button>
         </div>
-        {chooseInputs()}
+        <div className="inline">
+          <button
+            className="outline"
+            disabled={!a.length || !!u.busy}
+            onClick={auditDataset}
+          >
+            自动体检
+          </button>
+          {chooseInputs()}
+        </div>
       </Row>
       {edit && (
         <Row>
@@ -895,6 +986,7 @@ export function Dataset() {
               <option>待校对</option>
               <option>已校对</option>
               <option>异常</option>
+              <option value="体检提示">体检提示</option>
             </select>
           </div>
           <button data-import onClick={loadLabels}>
@@ -942,9 +1034,14 @@ export function Dataset() {
           .filter(
             ({ x }) =>
               !edit ||
-              ((x.text + x.name).includes(u.query || "") &&
+              ((x.text + x.name + (x.issues || []).join(" ")).includes(
+                u.query || "",
+              ) &&
                 (!u.filter ||
-                  u.filter === (x.bad ? "异常" : x.ok ? "已校对" : "待校对"))),
+                  (u.filter === "体检提示"
+                    ? !!x.issues?.length
+                    : u.filter ===
+                      (x.bad ? "异常" : x.ok ? "已校对" : "待校对")))),
           )
           .slice(0, u.limit)
           .map(({ x, i }) => (
@@ -1016,17 +1113,24 @@ export function Dataset() {
               <time>{sec(x.duration).padStart(5, "0")}</time>
               <button
                 disabled={!x.text}
+                title={x.issues?.length ? x.issues.join(" · ") : undefined}
                 onClick={() => {
                   x.bad = false;
                   set(x, "ok", !x.ok);
                 }}
               >
-                {x.bad ? (
+                {x.bad || x.issues?.length ? (
                   <TriangleAlert />
                 ) : x.ok ? (
                   <Check className="current" />
                 ) : null}
-                {x.bad ? "异常" : x.ok ? "已校对" : "待校对"}
+                {x.bad
+                  ? "异常"
+                  : x.issues?.length
+                    ? x.issues[0]
+                    : x.ok
+                      ? "已校对"
+                      : "待校对"}
               </button>
             </div>
           ))}
@@ -1365,8 +1469,18 @@ export function DatasetSide() {
       </Box>
       <Fold>
         <Field name="目标版本" o={t} k="version" list={trainable} />
-        <Dir name="BERT" o={t} k="bert" />
-        <Dir name="HuBERT" o={t} k="hubert" />
+        <Dir
+          name="BERT"
+          o={t}
+          k="bert"
+          fallbackPath={u.service.dir + "\\GPT_SoVITS\\pretrained_models\\chinese-roberta-wwm-ext-large"}
+        />
+        <Dir
+          name="HuBERT"
+          o={t}
+          k="hubert"
+          fallbackPath={u.service.dir + "\\GPT_SoVITS\\pretrained_models\\chinese-hubert-base"}
+        />
         <Dir name="预训练 S2G" type="weight" o={t} k="s2" />
         <button data-import onClick={loadLabels}>
           导入标注
@@ -1380,6 +1494,7 @@ export function DatasetSide() {
   );
 }
 async function runTrain(op) {
+  if (!s.train.exp.trim()) return toast("请先填写实验名称");
   let ticket;
   const missing = s.rows.filter((r) => !r.text?.trim()).length;
   const flagged = s.rows.filter((r) => r.bad).length;
@@ -1428,6 +1543,25 @@ async function runTrain(op) {
     u.logs = [];
     u.progressText = "";
   }
+  const recordTrainingRun = (weights: string[] = [], status = "完成") => {
+    if (op !== "train" || !u.loss?.length) return;
+    const entry = {
+      id: uid(),
+      exp: s.train.exp,
+      kind: s.train.kind,
+      version: s.train.version,
+      epochs: s.train.epochs,
+      batch: s.train.batch,
+      lr: s.train.lr,
+      loss: u.loss.slice(-1200),
+      weights,
+      status,
+      date: Date.now(),
+    };
+    s.trainingRuns = [entry, ...(s.trainingRuns || [])].slice(0, 30);
+    u.selectedRunId = entry.id;
+    update("trainingRuns");
+  };
   return task(
     { ...s.train, op, rows: clone(s.rows), ticket: ticket?.token },
     op === "train" ? "模型训练" : "数据集格式化",
@@ -1436,6 +1570,7 @@ async function runTrain(op) {
         Object.assign(s.train, r);
         toast("所选步骤已完成");
       } else {
+        recordTrainingRun(r?.weights || [], "完成");
         toast(
           "训练完成 · " +
             r.weights.length +
@@ -1449,23 +1584,58 @@ async function runTrain(op) {
       }
     },
     () => runTrain(op),
-  );
+  ).finally(() => {
+    if (op === "train" && u.loss?.length) {
+      const latest = s.trainingRuns?.[0];
+      if (!latest || Date.now() - latest.date > 3000) {
+        recordTrainingRun([], u.cancelled ? "已中止" : "结束");
+      }
+    }
+  });
 }
 export function Train() {
   useGpuMeter();
-  const L = u.loss.slice(-1200),
-    lo = Math.min(...L),
-    hi = Math.max(...L);
+  const savedRuns: any[] = s.trainingRuns || [];
+  const activeSaved =
+    u.job === "train" || u.loss.length
+      ? null
+      : savedRuns.find((r) => r.id === u.selectedRunId) ||
+        savedRuns.find((r) => r.exp === s.train.exp) ||
+        savedRuns[0] ||
+        null;
+  const sourceLoss: number[] =
+    u.job === "train" || u.loss.length ? u.loss : activeSaved?.loss || [];
+  const L = sourceLoss.slice(-1200),
+    lo = L.length ? Math.min(...L) : 0,
+    hi = L.length ? Math.max(...L) : 1;
   return (
     <div className="pad stack trainingPage">
       <Row>
         <h2>
-          {s.train.exp} · {s.train.kind}
+          {s.train.exp.trim() || "未命名实验"} · {s.train.kind}
         </h2>
-        <button className="outline" onClick={() => modal("数据集管理")}>
-          <Folder />
-          切换实验
-        </button>
+        <div className="inline">
+          <button
+            className="outline"
+            disabled={blocked()}
+            onClick={() =>
+              modal("权重对比试听", {
+                evalKind: s.train.kind === "GPT" ? "GPT" : "SoVITS",
+                evalChecks: [],
+                evalResults: [],
+                evalText:
+                  s.draft.trim() ||
+                  "清晨，第一缕阳光越过山脊，落在安静的海面上。",
+              })
+            }
+          >
+            对比试听
+          </button>
+          <button className="outline" onClick={() => modal("数据集管理")}>
+            <Folder />
+            切换实验
+          </button>
+        </div>
       </Row>
       <Row>
         <span>{u.gpu[0]}</span>
@@ -1486,9 +1656,31 @@ export function Train() {
       <Recovery />
       <div className="timeline">
         <Row>
-          <b>Loss</b>
+          <div className="inline">
+            <b>Loss</b>
+            {u.job !== "train" && savedRuns.length > 0 && (
+              <select
+                aria-label="历史训练记录"
+                value={activeSaved?.id || ""}
+                onChange={(e) => {
+                  u.loss = [];
+                  set(u, "selectedRunId", e.target.value);
+                }}
+              >
+                {savedRuns.map((run) => (
+                  <option key={run.id} value={run.id}>
+                    {run.exp} · {run.kind} ({new Date(run.date).toLocaleDateString()})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
           <small>
-            {L.length ? u.progressText || L.at(-1) : "等待训练数据"}
+            {L.length
+              ? (u.job === "train" && u.progressText
+                  ? u.progressText
+                  : `最新 ${L.at(-1)?.toFixed(4)} · 最低 ${lo.toFixed(4)}（${L.length} 步）`)
+              : "等待训练数据"}
           </small>
         </Row>
         <svg viewBox="0 0 700 115" width="100%" height="125">

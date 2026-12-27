@@ -1,3 +1,47 @@
+.downloadQueue {
+  margin-bottom: 14px;
+  padding: 6px 16px;
+}
+.downloadItem {
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.downloadItem + .downloadItem {
+  border-top: 1px solid var(--line);
+}
+.audioDownloadLocation {
+  padding-block: 9px;
+}
+.audioDownloadLocation .outline,
+.audioModelAction {
+  min-height: 30px;
+  font-size: calc(var(--size) - 1px);
+}
+.audioDownloadLocation small.modelPath,
+small.modelPath {
+  margin-block: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.dlMeter {
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  background: var(--track);
+  border: none;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.dlMeter::-webkit-meter-bar {
+  border: 0;
+  background: var(--track);
+}
+.dlMeter::-webkit-meter-optimum-value {
+  background: var(--accent);
+}
 .gpuStatus {
   display: flex;
   gap: 8px;
@@ -305,6 +349,42 @@ header button {
 .crumb span {
   opacity: 0.42;
   padding: 0 3px;
+}
+.takeBar {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 2px 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.takeBar button {
+  min-height: 27px;
+  padding: 0 10px;
+  border-radius: 99px;
+  background: var(--hover);
+  font-size: 12px;
+}
+.takeBar button.selected {
+  background: var(--sel);
+  color: var(--accent);
+}
+.crumb .projectSwitch {
+  display: inline-flex;
+  vertical-align: middle;
+  min-height: 28px;
+  padding: 0 8px 0 4px;
+  margin-left: 2px;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+  border-radius: 7px;
+}
+.crumb .projectSwitch b {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
 }
 header .icon {
   width: 50px !important;

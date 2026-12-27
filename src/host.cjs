@@ -2,8 +2,18 @@ const { app, dialog, shell } = require("electron"),
   fs = require("node:fs"),
   p = require("node:path"),
   { spawn, execFile } = require("node:child_process"),
-  { DatabaseSync } = require("node:sqlite");
-const { randomUUID, createHash } = require("crypto");
+  { openStorage } = require("./storage.cjs"),
+  { createLocalApiController } = require("./local-api.cjs"),
+  { unpackSafeZip } = require("./zip-safe.cjs"),
+  {
+    PRESET_AUDIO_MODELS,
+    inspectManifest,
+    getDiskSpace,
+    createDownloadManager,
+    quickClassifyWeight,
+    parseReferenceAudioHints,
+  } = require("./downloader.cjs");
+const { randomUUID, randomBytes, createHash } = require("crypto");
 const root = p.dirname(process.execPath),
   loc = p.join(root, "location.json");
 function read(f, d) {
@@ -28,6 +38,7 @@ for (const name of [
   "Logs",
 ])
   fs.mkdirSync(p.join(data, name), { recursive: true });
+fs.mkdirSync(p.join(data, "Models", "Downloads"), { recursive: true });
 const logPath = p.join(data, "Logs", "studio.log");
 function log(s) {
   fs.appendFileSync(logPath, s + "\n");
@@ -35,68 +46,110 @@ function log(s) {
 function assert(b, m) {
   if (!b) throw Error(m);
 }
-const db = new DatabaseSync(p.join(data, "Database", "studio.db"));
-db.exec(
-  "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT)",
-);
-const get = (k, d) =>
-  JSON.parse(
-    db.prepare("SELECT v FROM settings WHERE k=?").get(k)?.v || "null",
-  ) ?? d;
-const put = (k, v) =>
-  db
-    .prepare("INSERT OR REPLACE INTO settings VALUES (?,?)")
-    .run(k, JSON.stringify(v));
-const initial = p.join("E:\\AI-Tools", "GPT-SoVITS-V5");
-const options = () => get("state", {}).opt || {};
-function engine() {
-  const d = options().engine || initial;
-  if (fs.existsSync(p.join(d, "runtime", "python.exe"))) return d;
-  return p.join(
-    d,
-    (fs.existsSync(d) &&
-      fs
-        .readdirSync(d)
-        .find((x) => fs.existsSync(p.join(d, x, "runtime", "python.exe")))) ||
-      "",
-  );
+const storage = openStorage(p.join(data, "Database", "studio.db"));
+const get = (k, d) => storage.get(k, d);
+const put = (k, v) => storage.put(k, v);
+const options = () => get("coreState", null)?.opt || get("state", {})?.opt || {};
+
+function candidateEngineRoots() {
+  const opt = options();
+  const parent = p.dirname(root);
+  const list = [
+    opt.engine,
+    process.env.STUDIO_ENGINE,
+    p.join(parent, "GPT-SoVITS-V"),
+    p.join(parent, "GPT-SoVITS-V5"),
+    p.join(parent, "GPT-SoVITS"),
+  ];
+  for (const drive of ["D:", "E:", "C:", "F:"]) {
+    list.push(
+      p.join(drive + "\\", "Audio", "GPT-SoVITS-V"),
+      p.join(drive + "\\", "Audio", "GPT-SoVITS-V5"),
+      p.join(drive + "\\", "AI-Tools", "GPT-SoVITS-V5"),
+      p.join(drive + "\\", "GPT-SoVITS-V5"),
+      p.join(drive + "\\", "GPT-SoVITS"),
+    );
+  }
+  return list.filter(Boolean);
 }
-function launch(file, args, info, cb) {
-  const dir = engine(),
-    py = p.join(dir, "runtime", "python.exe");
-  assert(fs.existsSync(py), "未找到 GPT-SoVITS 运行环境，请检查安装目录");
-  const tools = "E:\\Codex\\Tools\\apps\\ffmpeg\\9.0.2\\bin";
+
+function resolveEngineDir(d) {
+  if (!d) return "";
+  if (fs.existsSync(p.join(d, "runtime", "python.exe"))) return d;
+  if (fs.existsSync(d)) {
+    try {
+      const sub = fs
+        .readdirSync(d)
+        .find((x) => fs.existsSync(p.join(d, x, "runtime", "python.exe")));
+      if (sub) return p.join(d, sub);
+    } catch {}
+  }
+  return "";
+}
+
+function engine() {
+  for (const cand of candidateEngineRoots()) {
+    const found = resolveEngineDir(cand);
+    if (found) return found;
+  }
+  return options().engine || p.join("E:\\AI-Tools", "GPT-SoVITS-V5");
+}
+
+function ffmpegSearchDirs(engineDir) {
+  const opt = options();
+  const parent = p.dirname(root);
+  const candidates = [
+    opt.ffmpeg,
+    process.env.STUDIO_FFMPEG,
+    p.join(root, "ffmpeg"),
+    p.join(root, "ffmpeg", "bin"),
+    p.join(parent, "ffmpeg"),
+    p.join(parent, "ffmpeg", "bin"),
+    "D:\\Audio\\ffmpeg",
+    "D:\\Audio\\ffmpeg\\bin",
+    engineDir,
+    engineDir && p.join(engineDir, "ffmpeg"),
+    engineDir && p.join(engineDir, "ffmpeg", "bin"),
+    engineDir && p.join(engineDir, "runtime"),
+    engineDir && p.join(engineDir, "runtime", "Library", "bin"),
+    "E:\\Codex\\Tools\\apps\\ffmpeg\\9.0.2\\bin",
+  ].filter(Boolean);
+  return candidates.filter((dir) => {
+    try {
+      return fs.existsSync(p.join(dir, "ffmpeg.exe"));
+    } catch {
+      return false;
+    }
+  });
+}
+
+function resolveFfmpegDir(extraDirs = []) {
+  if (extraDirs.length > 0) return extraDirs[0];
+  const pathDirs = (process.env.PATH || "").split(";").filter(Boolean);
+  return pathDirs.find((dir) => {
+    try {
+      return fs.existsSync(p.join(dir, "ffmpeg.exe"));
+    } catch {
+      return false;
+    }
+  }) || "";
+}
+
+function workerEnv(dir, py) {
+  const ffDirs = ffmpegSearchDirs(dir);
   const env = {
     ...process.env,
     STUDIO_DATA: data,
     PYTHONUTF8: "1",
     PYTHONDONTWRITEBYTECODE: "1",
-    PATH: [tools, p.dirname(py), process.env.PATH].join(";"),
+    PATH: [...ffDirs, p.dirname(py), process.env.PATH].filter(Boolean).join(";"),
   };
   delete env.PYTHONPATH;
   delete env.PYTHONHOME;
-  const fd = file === "service" ? fs.openSync(logPath, "a") : null;
-  const proc = spawn(
-    py,
-    [
-      "-I",
-      "-B",
-      "-X",
-      "utf8",
-      "-u",
-      p.join(root, "Backend", file + ".py"),
-      ...args,
-    ],
-    {
-      cwd: dir,
-      env,
-      windowsHide: true,
-      stdio: fd === null ? "pipe" : ["pipe", fd, fd],
-    },
-  );
-  if (fd !== null) fs.closeSync(fd);
-  proc.stdin.on("error", () => {});
-  proc.stdin.end(JSON.stringify(info));
+  return env;
+}
+
+function attachStudioStreams(proc, cb) {
   for (const stream of [proc.stdout, proc.stderr].filter(Boolean)) {
     let partial = "";
     stream.setEncoding("utf8");
@@ -118,7 +171,144 @@ function launch(file, args, info, cb) {
     });
   }
   proc.on("error", (err) => log(String(err)));
+}
+
+function launch(file, args, info, cb) {
+  const dir = engine(),
+    py = p.join(dir, "runtime", "python.exe");
+  assert(fs.existsSync(py), "未找到 GPT-SoVITS 运行环境，请检查安装目录");
+  const env = workerEnv(dir, py);
+  const fd = file === "service" ? fs.openSync(logPath, "a") : null;
+  const proc = spawn(
+    py,
+    [
+      "-I",
+      "-B",
+      "-X",
+      "utf8",
+      "-u",
+      p.join(root, "Backend", file + ".py"),
+      ...args,
+    ],
+    {
+      cwd: dir,
+      env,
+      windowsHide: true,
+      stdio: fd === null ? "pipe" : ["pipe", fd, fd],
+    },
+  );
+  if (fd !== null) fs.closeSync(fd);
+  proc.stdin.on("error", () => {});
+  if (info !== undefined) proc.stdin.end(JSON.stringify(info));
+  attachStudioStreams(proc, cb);
   return proc;
+}
+
+let daemon = null;
+const DAEMON_OPS = new Set([
+  "ping",
+  "cuePreview",
+  "lexiconPreview",
+  "splitText",
+  "info",
+  "preview",
+  "models",
+  "inspect",
+  "tts",
+  "qualityCheck",
+]);
+
+async function stopDaemon() {
+  const cur = daemon;
+  daemon = null;
+  if (!cur) return;
+  for (const [, entry] of cur.pending) {
+    entry.onClose();
+  }
+  cur.pending.clear();
+  try {
+    cur.proc.stdin.end();
+  } catch {}
+  await kill(cur.proc);
+}
+
+function ensureDaemon() {
+  const dir = engine(),
+    py = p.join(dir, "runtime", "python.exe");
+  assert(fs.existsSync(py), "未找到 GPT-SoVITS 运行环境，请检查安装目录");
+  if (
+    daemon &&
+    daemon.dir === dir &&
+    daemon.proc.exitCode === null &&
+    !daemon.proc.killed
+  ) {
+    return daemon;
+  }
+  if (daemon) {
+    void stopDaemon();
+  }
+  const pending = new Map();
+  const proc = spawn(
+    py,
+    [
+      "-I",
+      "-B",
+      "-X",
+      "utf8",
+      "-u",
+      p.join(root, "Backend", "worker.py"),
+      "--daemon",
+    ],
+    {
+      cwd: dir,
+      env: workerEnv(dir, py),
+      windowsHide: true,
+      stdio: "pipe",
+    },
+  );
+  proc.stdin.on("error", () => {});
+  attachStudioStreams(proc, (msg) => {
+    if (msg.id && pending.has(msg.id)) {
+      pending.get(msg.id).onMessage(msg);
+      return;
+    }
+    if (pending.size === 1) {
+      const only = pending.values().next().value;
+      only.onMessage(msg);
+    }
+  });
+  const stateObj = { dir, proc, pending, seq: 0 };
+  proc.on("close", () => {
+    if (daemon === stateObj) daemon = null;
+    for (const [, entry] of pending) entry.onClose();
+    pending.clear();
+  });
+  daemon = stateObj;
+  return stateObj;
+}
+
+function resolveAlignmentDir() {
+  const core = get("coreState", null) || get("state", {}) || {};
+  const asr = core.asr || {};
+  const candidates = [
+    asr["large-v3-turbo"],
+    p.join(data, "Models", "Audio", "faster-whisper-large-v3-turbo"),
+    asr["large-v3"],
+    asr["large-v2"],
+    asr["medium"],
+    asr["medium.en"],
+    asr.asr === "Faster Whisper" ? asr.asrDir : "",
+  ];
+  for (const cand of candidates) {
+    if (
+      typeof cand === "string" &&
+      /^[a-z]:[\\/]/i.test(cand) &&
+      fs.existsSync(p.join(cand, "model.bin"))
+    ) {
+      return local(cand);
+    }
+  }
+  return "";
 }
 const port = () =>
   Math.min(65535, Math.max(1024, Number(options().port) || 9872));
@@ -143,6 +333,32 @@ let ownerKey = "",
   choices = [],
   lastError = "",
   online = false;
+const backendType = () => String(options().backendType || "gradio");
+
+function getOrCreateApiToken() {
+  let tok = get("localApiToken", "");
+  if (typeof tok !== "string" || tok.length < 24) {
+    tok = randomBytes(24).toString("hex");
+    put("localApiToken", tok);
+  }
+  return tok;
+}
+
+function rotateApiToken() {
+  const tok = randomBytes(24).toString("hex");
+  put("localApiToken", tok);
+  return tok;
+}
+
+const localApi = createLocalApiController({
+  dataDir: data,
+  getToken: getOrCreateApiToken,
+  getState: () => get("state", {}) || {},
+  getServiceState: () => state(),
+  synthesize: (job) => run(job),
+  transcode: (job) => run(job),
+});
+
 function state() {
   return {
     ...lifecycle.status(),
@@ -150,6 +366,8 @@ function state() {
     starting,
     online,
     fast,
+    backendType: backendType(),
+    localApi: localApi.status(),
     url: url(),
     loaded,
     choices,
@@ -161,7 +379,58 @@ function state() {
   };
 }
 async function probe() {
+  const bType = backendType();
   try {
+    if (bType === "gsv-api-v2") {
+      const r = await fetch(url() + "/openapi.json", {
+        signal: AbortSignal.timeout(2200),
+        headers: { connection: "close" },
+        redirect: "error",
+      });
+      assert(r.ok, "api_v2 服务未响应");
+      const spec = await r.json();
+      assert(spec?.paths?.["/tts"], "端口不是 GPT-SoVITS api_v2 服务");
+      fast = true;
+      online = true;
+      lastError = "";
+      return state();
+    }
+    if (bType === "openai-tts") {
+      let ok = false;
+      for (const ep of ["/v1/models", "/health", "/openapi.json"]) {
+        try {
+          const r = await fetch(url() + ep, {
+            signal: AbortSignal.timeout(2000),
+            headers: {
+              connection: "close",
+              ...(options().externalApiKey
+                ? { Authorization: "Bearer " + options().externalApiKey }
+                : {}),
+            },
+            redirect: "error",
+          });
+          if (r.ok || r.status === 401 || r.status === 404) {
+            if (r.ok) {
+              ok = true;
+              break;
+            }
+          }
+        } catch {}
+      }
+      if (!ok) {
+        // Some minimal local OpenAI TTS wrappers only implement POST /v1/audio/speech (returning 405 on GET)
+        const r = await fetch(url() + "/v1/audio/speech", {
+          signal: AbortSignal.timeout(2000),
+          headers: { connection: "close" },
+          redirect: "error",
+        });
+        assert([200, 400, 405, 422].includes(r.status), "未检测到兼容的本地 TTS 服务");
+      }
+      fast = true;
+      online = true;
+      lastError = "";
+      return state();
+    }
     const r = await fetch(url() + "/config", {
       signal: AbortSignal.timeout(2200),
       headers: { connection: "close" },
@@ -171,8 +440,12 @@ async function probe() {
     const c = await r.json();
     const api = c.dependencies.find(
       (d) =>
-        (d.api_name === "get_tts_wav" && d.inputs.length === 19) ||
-        (d.api_name === "inference" && d.inputs.length === 23),
+        (d.api_name === "get_tts_wav" &&
+          d.inputs.length >= 17 &&
+          d.inputs.length <= 23) ||
+        (d.api_name === "inference" &&
+          d.inputs.length >= 20 &&
+          d.inputs.length <= 27),
     );
     assert(
       api && c.dependencies.some((x) => x.api_name === "change_sovits_weights"),
@@ -320,6 +593,7 @@ const types = {
   text: ["txt", "csv", "srt", "list", "json", "jsonl"],
   image: ["png", "jpg", "jpeg", "webp"],
   weight: ["pth", "ckpt"],
+  pack: ["zip", "pth", "ckpt"],
 };
 const ext = (f) => p.extname(f).toLowerCase().slice(1);
 function local(f) {
@@ -331,6 +605,17 @@ function local(f) {
     "请选择本机文件",
   );
   return p.resolve(f);
+}
+function pickDirectory(...candidates) {
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || !candidate.trim()) continue;
+    try {
+      const dir = local(candidate);
+      if (fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return dir;
+    } catch {
+      // An old setting may refer to a disconnected drive or an inaccessible folder.
+    }
+  }
 }
 const within = (d, f) => {
   let r = p.relative(d, f);
@@ -359,9 +644,12 @@ function retainedAudio(state) {
   for (const row of state.rows || []) add(row.path);
   for (const project of state.projects || [])
     for (const row of project.rows || []) add(row.path);
+  for (const vp of state.voiceoverProjects || [])
+    for (const q of vp.queue || []) if (q.result?.path) add(q.result.path);
   for (const voice of state.voices || []) {
     add(voice.path);
     for (const ref of voice.extra || []) add(ref);
+    for (const em of voice.emotions || []) add(em.path);
   }
   return retained;
 }
@@ -758,6 +1046,8 @@ async function run(o, internal = false) {
     "inspect",
     "splitText",
     "cuePreview",
+    "lexiconPreview",
+    "qualityCheck",
     "trainCheck",
   ].includes(o.op);
   if (!light)
@@ -798,38 +1088,95 @@ async function run(o, internal = false) {
   let pair;
   if (o.op === "tts") {
     assert((await probe()).online, "服务未连接，请进入设置重试");
+    const bType = o.backendType || backendType();
+    o.backendType = bType;
+    o.externalModel = opt.externalModel || "tts-1";
+    o.externalApiKey = opt.externalApiKey || "";
     pair = targets(o);
-    assert(
-      choices.every((c, i) => c.includes(pair[i])),
-      "当前服务未注册该权重。请用声屿启动或重启引擎以加载新增模型",
-    );
+    if (bType === "gradio") {
+      assert(
+        choices.every((c, i) => c.includes(pair[i])),
+        "当前服务未注册该权重。请用声屿启动或重启引擎以加载新增模型",
+      );
+    }
     if (!o.loadOnly) {
-      // Pick the same previously configured offline model as local ASR, never a download.
-      const aligned =
-        o.pauseMode === "natural" &&
-        /[【\[]/.test(o.text) &&
-        get("state", {}).asr?.["large-v3-turbo"];
+      // Pick any configured offline Whisper model for natural pause alignment or ASR verification.
+      const whisperDir = resolveAlignmentDir();
       o.alignmentDir =
-        typeof aligned === "string" &&
-        /^[a-z]:[\\/]/i.test(aligned) &&
-        fs.existsSync(p.join(aligned, "model.bin"))
-          ? local(aligned)
-          : "";
+        o.pauseMode === "natural" && /[【\[]/.test(o.text) ? whisperDir : "";
+      o.verifyWhisperDir = whisperDir;
       audioFile(o.voice.path);
       o.voice.extra?.forEach(audioFile);
+      o.voice.emotions?.forEach((em) => em?.path && audioFile(em.path));
     }
     o.port = port();
     o.fast = fast;
-    o.switchS = pair[0] !== loaded[0];
-    o.switchG = pair[1] !== loaded[1];
-    o.output = opt.output || p.join(data, "Outputs");
+    o.switchS = bType !== "openai-tts" && pair[0] !== loaded[0];
+    o.switchG = bType !== "openai-tts" && pair[1] !== loaded[1];
+    o.output = o.output || opt.output || p.join(data, "Outputs");
   }
   if (!light)
     assert(
       !active && (internal || (!serviceLock && !lifecycle.locked)),
       "有任务在运行",
     );
-  const job = { op: o.op, cancelled: false };
+  const job = { op: o.op, cancelled: false, viaDaemon: DAEMON_OPS.has(o.op) };
+  if (job.viaDaemon) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let d;
+      try {
+        d = ensureDaemon();
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      const reqId = `req-${++d.seq}-${Date.now()}`;
+      job.proc = d.proc;
+      if (!light) active = job;
+      const finish = (ok, val) => {
+        if (settled) return;
+        settled = true;
+        d.pending.delete(reqId);
+        if (active === job) active = null;
+        if (pair) {
+          loaded = !ok || job.cancelled ? ["", ""] : pair;
+          if (owned)
+            put("service", {
+              appId: epoch,
+              key: ownerKey,
+              port: port(),
+              loaded,
+            });
+          send({ service: state() });
+        }
+        if (job.cancelled) resolve(null);
+        else if (ok) resolve(val);
+        else reject(val);
+      };
+      d.pending.set(reqId, {
+        onMessage(msg) {
+          if (msg.result !== undefined) finish(true, msg.result);
+          else if (msg.error) finish(false, Error(msg.error));
+          else if (!light) {
+            const { id, ...rest } = msg;
+            send(rest);
+          }
+        },
+        onClose() {
+          finish(false, Error("任务异常退出，请查看日志"));
+        },
+      });
+      try {
+        d.proc.stdin.write(
+          JSON.stringify({ id: reqId, payload: o }) + "\n",
+          "utf8",
+        );
+      } catch (err) {
+        finish(false, err);
+      }
+    });
+  }
   return new Promise((resolve, reject) => {
     let result, err;
     const proc = (job.proc = launch("worker", [], o, (msg) => {
@@ -863,7 +1210,8 @@ async function cancel() {
       headers: { "content-type": "application/json" },
       body: '{"data":[]}',
     }).catch(() => {});
-  await kill(job.proc);
+  if (job.viaDaemon) await stopDaemon();
+  else await kill(job.proc);
 }
 function size(d) {
   let n = 0;
@@ -905,28 +1253,329 @@ function sample() {
     },
   ];
 }
-function bootstrap() {
-  let s = get("state", null);
-  if (!s) s = { voices: sample() };
+function readWavDurationFast(filePath) {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const header = Buffer.alloc(64);
+      const bytesRead = fs.readSync(fd, header, 0, 64, 0);
+      if (
+        bytesRead < 44 ||
+        header.toString("ascii", 0, 4) !== "RIFF" ||
+        header.toString("ascii", 8, 12) !== "WAVE"
+      ) {
+        return 0;
+      }
+      let offset = 12;
+      let byteRate = 0;
+      let dataBytes = 0;
+      const statSize = fs.fstatSync(fd).size;
+      while (offset + 8 <= bytesRead) {
+        const id = header.toString("ascii", offset, offset + 4);
+        const chunkSize = header.readUInt32LE(offset + 4);
+        if (id === "fmt " && offset + 20 <= bytesRead) {
+          byteRate = header.readUInt32LE(offset + 16);
+        } else if (id === "data") {
+          dataBytes = chunkSize || Math.max(0, statSize - (offset + 8));
+          break;
+        }
+        offset += 8 + chunkSize + (chunkSize % 2);
+      }
+      if (byteRate > 0 && dataBytes > 0) {
+        return dataBytes / byteRate;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {}
+  return 0;
+}
+
+function missingAudioModelFile(targetDir, preset) {
+  return [preset.marker, ...preset.supportFiles].find((file) => {
+    const stat = fs.statSync(p.join(targetDir, file), { throwIfNoEntry: false });
+    return !stat?.isFile() || stat.size === 0;
+  });
+}
+
+function detectAudioToolFromDir(targetDir, explicitToolKey = "") {
+  if (explicitToolKey) {
+    const preset = PRESET_AUDIO_MODELS.find((item) => item.toolKey === explicitToolKey);
+    assert(preset, "未知的增强音频模型");
+    const missing = missingAudioModelFile(targetDir, preset);
+    assert(!missing, "缺少模型文件 " + missing + "，请重新获取");
+    return { toolKey: explicitToolKey, dir: targetDir };
+  }
+  const lowerDir = p.basename(targetDir).toLowerCase();
+  if (
+    fs.existsSync(p.join(targetDir, "pytorch_model.bin")) &&
+    (lowerDir.includes("frcrn") ||
+      (fs.existsSync(p.join(targetDir, "configuration.json")) &&
+        fs
+          .readFileSync(p.join(targetDir, "configuration.json"), "utf8")
+          .toLowerCase()
+          .includes("frcrn")))
+  ) {
+    return { toolKey: "FRCRN", dir: targetDir };
+  }
+  if (
+    fs.existsSync(p.join(targetDir, "model.bin")) &&
+    (fs.existsSync(p.join(targetDir, "config.json")) ||
+      fs.existsSync(p.join(targetDir, "tokenizer.json")))
+  ) {
+    return { toolKey: "large-v3-turbo", dir: targetDir };
+  }
+  if (fs.existsSync(p.join(targetDir, "model.pt"))) {
+    if (lowerDir.includes("nano")) return { toolKey: "Fun-ASR-Nano", dir: targetDir };
+    if (lowerDir.includes("sensevoice")) return { toolKey: "SenseVoice", dir: targetDir };
+  }
+  return null;
+}
+
+async function inspectWeightSafe(filePath, fallbackVersion = "v2") {
+  const quick = quickClassifyWeight(filePath);
+  if (!quick) return null;
+  const engDir = engine();
+  const hasPy = fs.existsSync(p.join(engDir, "runtime", "python.exe"));
+  const guessed = quick.guessedVersion || fallbackVersion || "v2";
+  if (hasPy) {
+    try {
+      const res = await run(
+        { op: "inspect", path: filePath, version: guessed },
+        true,
+      );
+      if (res && res.path) {
+        return {
+          ...res,
+          origin: "下载",
+          downloadedByStudio: true,
+        };
+      }
+    } catch (e) {
+      log("权重深度检查回退: " + (e?.message || e));
+    }
+  }
+  // Pure-Node structural check when Python runtime isn't configured yet
+  if (quick.kind === "GPT") {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const sig = Buffer.alloc(4);
+      fs.readSync(fd, sig, 0, 4, 0);
+      assert(sig[0] === 0x50 && sig[1] === 0x4b, "不是有效的 PyTorch GPT 权重归档");
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return {
+    path: filePath,
+    name: quick.name,
+    kind: quick.kind,
+    version: guessed,
+    size: quick.size,
+    origin: "下载",
+    downloadedByStudio: true,
+  };
+}
+
+async function finalizeDownloadedPackage(jobMeta, producedFiles, signal) {
+  function publish(summary) {
+    // Weight and reference inspection can finish after the user cancels.
+    signal?.throwIfAborted();
+    storage.recordDownloadedFiles(producedFiles, jobMeta.id || "");
+    send({ downloadCompleted: { jobId: jobMeta.id, ...summary } });
+    return summary;
+  }
+  const detectedTool = detectAudioToolFromDir(
+    jobMeta.targetDir,
+    jobMeta.toolKey || "",
+  );
+  if (detectedTool) {
+    return publish({
+      kind: "audioTool",
+      title: jobMeta.title,
+      toolKey: detectedTool.toolKey,
+      targetDir: detectedTool.dir,
+      weights: [],
+      characterPack: null,
+    });
+  }
+
+  const pths = producedFiles.filter((f) => ext(f) === "pth" && fs.existsSync(f));
+  const ckpts = producedFiles.filter((f) => ext(f) === "ckpt" && fs.existsSync(f));
+  const weights = [];
+
+  // 1. Inspect SoVITS (.pth) weights first so paired GPT (.ckpt) inherits authoritative version
+  let pairedVersion = "";
+  for (const pthFile of pths) {
+    signal?.throwIfAborted();
+    const info = await inspectWeightSafe(pthFile, "v2");
+    if (info) {
+      weights.push(info);
+      if (!pairedVersion && info.version) pairedVersion = info.version;
+    }
+  }
+
+  // 2. Inspect GPT (.ckpt) weights, inheriting paired SoVITS version automatically
+  for (const ckptFile of ckpts) {
+    signal?.throwIfAborted();
+    const quick = quickClassifyWeight(ckptFile);
+    const inherited = pairedVersion || quick?.guessedVersion || "v2";
+    const info = await inspectWeightSafe(ckptFile, inherited);
+    if (info) {
+      if (pairedVersion) info.version = pairedVersion;
+      weights.push(info);
+    }
+  }
+
+  // 3. Discover reference audios for 1-click character voice & emotion creation
+  const audioCandidates = producedFiles.filter(
+    (f) =>
+      ["wav", "flac", "mp3", "ogg", "m4a"].includes(ext(f)) && fs.existsSync(f),
+  );
+  const refs = [];
+  for (const af of audioCandidates) {
+    signal?.throwIfAborted();
+    let dur = ext(af) === "wav" ? readWavDurationFast(af) : 0;
+    if (!dur) {
+      const engDir = engine();
+      if (fs.existsSync(p.join(engDir, "runtime", "python.exe"))) {
+        try {
+          const inf = await run({ op: "info", files: [af] }, true);
+          dur = inf?.[0]?.duration || 0;
+        } catch {}
+      }
+    }
+    // Keep 2.8-10.5s reference clips (or unknown duration if non-wav offline)
+    if (dur === 0 || (dur >= 2.8 && dur <= 10.5)) {
+      const hints = parseReferenceAudioHints(af);
+      refs.push({
+        ...hints,
+        duration: dur ? Number(dur.toFixed(2)) : 0,
+      });
+    }
+  }
+
+  let characterPack = null;
+  if (refs.length > 0 || weights.length > 0) {
+    const bestSovits = weights.find((w) => w.kind === "SoVITS");
+    const bestGpt = weights.find((w) => w.kind === "GPT");
+    if (refs.length > 0) {
+      const cleanName = String(jobMeta.title || "新角色")
+        .replace(/\.(zip|pth|ckpt)$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
+      characterPack = {
+        suggestedName: cleanName || "下载音色",
+        version: pairedVersion || weights[0]?.version || "v5turbo",
+        sovits: bestSovits?.path || "",
+        gpt: bestGpt?.path || "",
+        refs,
+      };
+    }
+  }
+
+  return publish({
+    kind: "weights",
+    title: jobMeta.title,
+    targetDir: jobMeta.targetDir,
+    weights,
+    characterPack,
+    audioTool: null,
+  });
+}
+
+const downloadManager = createDownloadManager({
+  onUpdate: (jobs) => send({ downloads: jobs }),
+  onComplete: finalizeDownloadedPackage,
+});
+
+function defaultDownloadDir() {
+  const opt = options();
+  return opt.downloadDir || opt.models || p.join(data, "Models", "Downloads");
+}
+
+function downloadRoot(dir) {
+  const target = local(dir || defaultDownloadDir());
+  const cache = p.join(data, "Cache");
+  assert(
+    p.relative(cache, target) && !within(cache, target),
+    "下载目录不能选在临时缓存目录内",
+  );
+  return target;
+}
+
+function findAudioModels(s) {
   const audioModels = {};
-  for (const [key, name, file] of [
-    ["SenseVoice", "SenseVoiceSmall", "model.pt"],
-    ["Fun-ASR-Nano", "Fun-ASR-Nano-2512", "model.pt"],
-    ["large-v3-turbo", "faster-whisper-large-v3-turbo", "model.bin"],
-    ["FRCRN", "speech_frcrn_ans_cirm_16k", "pytorch_model.bin"],
-  ]) {
-    const dir = p.join(data, "Models", "Audio", name);
-    if (fs.existsSync(p.join(dir, file))) audioModels[key] = dir;
+  const downloadDir = defaultDownloadDir();
+  const downloadRoots = new Set([
+    s.opt?.audioDownloadDir,
+    downloadDir,
+    p.join(data, "Models", "Downloads"),
+  ]);
+  for (const preset of PRESET_AUDIO_MODELS) {
+    const { toolKey: key, id: name, marker: file } = preset;
+    const candidates = [
+      key === "FRCRN" && s.opt?.frcrnDir,
+      key === "FRCRN" &&
+        s.media?.audioRoot &&
+        p.join(s.media.audioRoot, name),
+      s.asr?.[key],
+      p.join(data, "Models", "Audio", name),
+    ].filter(Boolean);
+    // Recover a completed download even if the UI closed before saving its binding.
+    for (const base of downloadRoots) {
+      if (!base || typeof base !== "string") continue;
+      const dir = p.join(base, name);
+      if (storage.isDownloadedFile(p.join(dir, file))) candidates.push(dir);
+    }
+    for (const dir of candidates) {
+      try {
+        if (!missingAudioModelFile(local(dir), preset)) {
+          audioModels[key] = dir;
+          break;
+        }
+      } catch {}
+    }
+  }
+  return audioModels;
+}
+
+function bootstrap() {
+  const s = get("state", null) || { voices: sample() };
+  const audioModels = findAudioModels(s);
+  // Annotate previously downloaded models with downloadedByStudio flag
+  if (Array.isArray(s.models)) {
+    for (const m of s.models) {
+      if (m?.path && storage.isDownloadedFile(m.path)) {
+        m.downloadedByStudio = true;
+      }
+    }
+  }
+  const engDir = engine();
+  const ffmpegDir = resolveFfmpegDir(ffmpegSearchDirs(engDir));
+  const bootOpt = s.opt || {};
+  if (bootOpt.localApiEnabled) {
+    localApi.start(bootOpt.localApiPort || 9882).catch((e) => log(e.message));
   }
   return {
     s,
     service: state(),
+    localApiToken: getOrCreateApiToken(),
     audioModels,
+    presets: PRESET_AUDIO_MODELS,
+    downloads: downloadManager.listJobs(),
+    defaultDownloadDir: defaultDownloadDir(),
+    diagnostics: {
+      hasEngine: fs.existsSync(p.join(engDir, "runtime", "python.exe")),
+      hasFfmpeg: !!ffmpegDir,
+      ffmpegDir,
+      alignmentDir: resolveAlignmentDir(),
+    },
     // Used when reopening an idle, manually stopped session after an upgrade.
     keepOffline: process.argv.includes("--keep-inference-offline"),
-    uvr: fs.existsSync(p.join(engine(), "tools/uvr5/uvr5_weights"))
+    uvr: fs.existsSync(p.join(engDir, "tools/uvr5/uvr5_weights"))
       ? fs
-          .readdirSync(p.join(engine(), "tools/uvr5/uvr5_weights"))
+          .readdirSync(p.join(engDir, "tools/uvr5/uvr5_weights"))
           .filter((x) => /\.(pth|ckpt)$|^onnx/.test(x))
           .map((x) => x.replace(/\.(pth|ckpt)$/, ""))
       : [],
@@ -946,10 +1595,89 @@ const gpu = () =>
   );
 async function command(op, a, win) {
   switch (op) {
+    case "downloadDisk": {
+      const target = downloadRoot(a);
+      return { dir: target, ...getDiskSpace(target) };
+    }
+    case "downloadInspect": {
+      const target = downloadRoot(a?.targetDir);
+      return inspectManifest(a.url, {
+        hfMirror: !!a.hfMirror,
+        hfMirrorUrl: a.hfMirrorUrl || "",
+        proxy: a.proxy || "",
+        token: a.token || "",
+        targetDir: target,
+      });
+    }
+    case "downloadStart": {
+      const target = downloadRoot(a?.targetDir);
+      return downloadManager.enqueueJob({
+        title: a.title,
+        targetDir: target,
+        subfolderName: a.subfolderName || "",
+        files: a.files || [],
+        presetId: a.presetId || "",
+        toolKey: a.toolKey || "",
+        autoUnpack: a.autoUnpack !== false,
+        token: a.token || "",
+        proxy: a.proxy || "",
+      });
+    }
+    case "downloadControl": {
+      const act = a?.action;
+      if (act === "pause") downloadManager.pauseJob(a.id);
+      else if (act === "resume") downloadManager.resumeJob(a.id);
+      else if (act === "cancel") downloadManager.cancelJob(a.id, true);
+      else if (act === "remove") downloadManager.removeFinishedJob(a.id);
+      return downloadManager.listJobs();
+    }
+    case "importLocalPack": {
+      const zipFile = checkFile(a.path, ["zip"]);
+      const destRoot = a.targetDir ? local(a.targetDir) : defaultDownloadDir();
+      const cacheBase = p.join(data, "Cache");
+      assert(
+        destRoot !== cacheBase && !within(cacheBase, destRoot),
+        "目标目录不能位于临时缓存内",
+      );
+      const packName = p
+        .basename(zipFile, ".zip")
+        .replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_")
+        .trim();
+      let unpackDir = p.join(destRoot, packName || "CharacterPack");
+      let idx = 1;
+      while (fs.existsSync(unpackDir)) {
+        idx++;
+        unpackDir = p.join(destRoot, `${packName || "CharacterPack"} (${idx})`);
+      }
+      const { extracted } = unpackSafeZip(zipFile, unpackDir);
+      assert(extracted.length > 0, "压缩包内未找到受支持的模型权重或参考音频");
+      return finalizeDownloadedPackage(
+        {
+          id: "local-" + randomUUID(),
+          title: packName || p.basename(zipFile),
+          targetDir: unpackDir,
+        },
+        extracted.map((x) => x.path),
+      );
+    }
+    case "localApi": {
+      if (a.action === "rotateToken") {
+        return { token: rotateApiToken(), status: localApi.status() };
+      }
+      if (a.enabled) {
+        const st = await localApi.start(a.port || 9882);
+        return { token: getOrCreateApiToken(), status: st, service: state() };
+      }
+      const st = await localApi.stop();
+      return { token: getOrCreateApiToken(), status: st, service: state() };
+    }
     case "boot":
       return bootstrap();
     case "save":
       put("state", a);
+      return true;
+    case "saveSlice":
+      storage.saveSlices(a);
       return true;
     case "status":
       return state();
@@ -968,8 +1696,10 @@ async function command(op, a, win) {
     case "pick": {
       const folder = a.type === "folder";
       const key = "lastPick-" + a.type;
+      // Each field has its own directory. History is only a fallback.
+      const defaultPath = pickDirectory(a.defaultPath, a.fallbackPath, get(key));
       const r = await dialog.showOpenDialog(win, {
-        defaultPath: get(key, undefined),
+        ...(defaultPath ? { defaultPath } : {}),
         properties: [
           folder ? "openDirectory" : "openFile",
           ...(a.multi ? ["multiSelections"] : []),
@@ -998,6 +1728,13 @@ async function command(op, a, win) {
         d = p.join(data, "Covers", randomUUID() + "." + ext(f));
       fs.copyFileSync(f, d);
       return d;
+    }
+    case "audioModels":
+      return findAudioModels(get("coreState", {}) || {});
+    case "checkAudioModel": {
+      const dir = local(a.dir);
+      assert(a.toolKey, "请选择增强音频模型");
+      return detectAudioToolFromDir(dir, a.toolKey);
     }
     case "checkAsr": {
       const dir = local(a.dir);
@@ -1028,6 +1765,15 @@ async function command(op, a, win) {
         aux: (a.extra || []).map((x) =>
           fs.readFileSync(audioFile(x), "base64"),
         ),
+        emotionsData: (a.emotions || [])
+          .filter((em) => em && em.path && em.label)
+          .map((em) => ({
+            id: em.id,
+            label: em.label,
+            text: em.text || "",
+            lang: em.lang || a.lang || "中文",
+            audio: fs.readFileSync(audioFile(em.path), "base64"),
+          })),
         coverData: a.cover
           ? fs.readFileSync(checkFile(a.cover, types.image), "base64")
           : "",
@@ -1061,9 +1807,34 @@ async function command(op, a, win) {
         lang: v.lang,
         model: v.model,
         path: copy(v.audio, "wav"),
-        extra: v.aux.map((x) => copy(x, "wav")),
+        extra: (v.aux || []).map((x) => copy(x, "wav")),
+        emotions: Array.isArray(v.emotionsData)
+          ? v.emotionsData
+              .filter((em) => em && em.label && em.audio)
+              .map((em) => ({
+                id: em.id || randomUUID(),
+                label: String(em.label),
+                text: String(em.text || ""),
+                lang: String(em.lang || v.lang || "中文"),
+                path: copy(em.audio, "wav"),
+              }))
+          : [],
         cover: v.coverData ? copy(v.coverData, ext(v.cover)) : "",
       };
+    }
+    case "writeSidecarSrt": {
+      const targetAudio = audioFile(a.audioPath);
+      assert(typeof a.text === "string" && a.text.trim(), "字幕内容为空");
+      const dir = p.dirname(targetAudio);
+      const base = p.basename(targetAudio, p.extname(targetAudio));
+      let srtPath = p.join(dir, base + ".srt");
+      let n = 1;
+      while (fs.existsSync(srtPath)) {
+        n++;
+        srtPath = p.join(dir, `${base} (${n}).srt`);
+      }
+      fs.writeFileSync(srtPath, a.text, { encoding: "utf8", flag: "wx" });
+      return srtPath;
     }
     case "saveText": {
       assert(types.text.includes(a.ext), "不支持的文件类型");
@@ -1095,10 +1866,14 @@ async function command(op, a, win) {
     case "trash": {
       const f = checkFile(a, types.weight);
       assert(
-        within(p.join(data, "Outputs"), f) || within(p.join(data, "Models"), f),
-        "仅支持回收内置作品目录或模型库内的文件",
+        within(p.join(data, "Outputs"), f) ||
+          within(p.join(data, "Models"), f) ||
+          storage.isDownloadedFile(f),
+        "仅支持回收内置目录或由声屿下载器记录的模型文件",
       );
-      return shell.trashItem(f);
+      await shell.trashItem(f);
+      storage.removeDownloadedFile(f);
+      return;
     }
     case "shortcut":
       return shell.writeShortcutLink(
@@ -1170,9 +1945,10 @@ async function command(op, a, win) {
     }
     case "move": {
       assert(!active && !owned, "请先停止声屿引擎");
+      await stopDaemon();
       let d = p.join(local(a), "VoiceStudioData");
       assert(!within(data, d) && !fs.existsSync(d), "请选择其他空目录");
-      db.exec("PRAGMA wal_checkpoint(FULL)");
+      storage.checkpoint();
       await fs.promises.cp(data, d, {
         recursive: true,
         filter: (f) =>
@@ -1180,11 +1956,9 @@ async function command(op, a, win) {
             p.basename(f),
           ),
       });
-      let db2 = new DatabaseSync(p.join(d, "Database", "studio.db"));
-      db2
-        .prepare("UPDATE settings SET v=replace(v,?,?)")
-        .run(JSON.stringify(data).slice(1, -1), JSON.stringify(d).slice(1, -1));
-      db2.close();
+      let migrated = openStorage(p.join(d, "Database", "studio.db"));
+      migrated.replacePaths(data, d);
+      migrated.close();
       fs.writeFileSync(loc, JSON.stringify({ data: d }));
       return d;
     }
@@ -1200,9 +1974,12 @@ module.exports = {
   setSend: (f) => (send = f),
   cleanup: async () => {
     watchPlayback(null);
+    await downloadManager.shutdown().catch(() => {});
+    await localApi.stop().catch(() => {});
     const finishing = lifecycle.shutdown();
     if (!lifecycle.restoring) await cancel();
     await finishing;
+    await stopDaemon();
     if (owned && options().release !== false) {
       active = null;
       await stop();

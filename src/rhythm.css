@@ -54,6 +54,9 @@
 .cueEcho mark:is(.speed, .reset) {
   --tone: light-dark(#7952ce, #b99bf8);
 }
+.cueEcho mark:is(.emotion, .emotionReset) {
+  --tone: light-dark(#c76a15, #f5b168);
+}
 .cueEcho mark.invalid {
   --tone: #ec5760;
 }

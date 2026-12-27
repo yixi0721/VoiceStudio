@@ -5,8 +5,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Timer, Gauge, RotateCcw, X, Trash2, Check } from "lucide-react";
-import { s, u, call, modal, toast } from "./store";
+import { Timer, Gauge, Sparkles, RotateCcw, X, Trash2, Check } from "lucide-react";
+import { s, u, call, modal, toast, voices } from "./store";
 import {
   findCues,
   replacement,
@@ -212,12 +212,18 @@ export function CueTools() {
     function prepare(e: CustomEvent<Edit>) {
       const item = e.detail;
       const current = s.page === 1 ? s.queue[u.qIndex]?.params : s.tts;
-      change(
-        String(
-          item.cue?.value ||
-            (item.kind === "pause" ? 0.5 : current?.speed || 1),
-        ),
-      );
+      if (item.kind === "emotion") {
+        const v = voices(current);
+        const firstSlot = v?.emotions?.[0]?.label || "开心";
+        change(item.cue?.label || firstSlot);
+      } else {
+        change(
+          String(
+            item.cue?.value ||
+              (item.kind === "pause" ? 0.5 : current?.speed || 1),
+          ),
+        );
+      }
       open(item);
     }
     window.addEventListener(eventName, prepare);
@@ -259,22 +265,41 @@ export function CueTools() {
     };
   }, [edit]);
   const pause = edit?.kind === "pause",
-    reset = edit?.kind === "reset";
+    emo = edit?.kind === "emotion",
+    reset = edit?.kind === "reset" || edit?.kind === "emotionReset";
   const min = pause ? pauseMin : speedMin,
     max = pause ? pauseMax : speedMax;
-  const valid =
-    Number(value) >= min &&
-    Number(value) <= max &&
-    (pause
-      ? /^(?:\d+\.?\d{0,3}|\.\d{1,3})$/
-      : /^(?:\d+\.?\d{0,2}|\.\d{1,2})$/
-    ).test(value);
+  const activeParams = s.page === 1 ? s.queue[u.qIndex]?.params : s.tts;
+  const activeVoice = voices(activeParams);
+  const emotionChoices: string[] = Array.from(
+    new Set([
+      ...((activeVoice?.emotions || []).map((x: any) => x.label).filter(Boolean)),
+      "开心",
+      "愤怒",
+      "悲伤",
+      "平静",
+      "低语",
+      "激动",
+    ]),
+  ).slice(0, 9);
+  const valid = emo
+    ? /^[^\s【】\[\]]{1,16}$/.test(value.trim())
+    : Number(value) >= min &&
+      Number(value) <= max &&
+      (pause
+        ? /^(?:\d+\.?\d{0,3}|\.\d{1,3})$/
+        : /^(?:\d+\.?\d{0,2}|\.\d{1,2})$/
+      ).test(value);
   function dismiss() {
     pop.current?.hidePopover();
     open(null);
     edit?.field?.focus({ preventScroll: true });
   }
-  function apply(action: Kind | "delete", number = Number(value)) {
+  function apply(
+    action: Kind | "delete",
+    number = Number(value),
+    emoLabel = value.trim(),
+  ) {
     const { field, original, from, to, cue } = edit;
     dismiss();
     if (!field.isConnected || field.disabled || field.value !== original)
@@ -282,7 +307,14 @@ export function CueTools() {
     const insert =
       action === "delete"
         ? ""
-        : replacement(original, from, cue ? from : to, action, number);
+        : replacement(
+            original,
+            from,
+            cue ? from : to,
+            action,
+            number,
+            emoLabel,
+          );
     // Native insertText creates one undoable edit, including wrapped selections.
     field.setSelectionRange(from, to);
     if (
@@ -318,13 +350,21 @@ export function CueTools() {
           <Gauge />
           <span>局部语速</span>
         </button>
+        <button
+          title="行内情绪切换 · 关联当前音色的情绪参考槽位"
+          aria-label="行内情绪"
+          onClick={(e) => start("emotion", e.currentTarget)}
+        >
+          <Sparkles />
+          <span>情绪</span>
+        </button>
       </div>
       {edit && (
         <div
           popover="auto"
           ref={pop}
           role="dialog"
-          aria-label={pause ? "停顿时间" : "局部语速"}
+          aria-label={pause ? "停顿时间" : emo ? "行内情绪" : "局部语速"}
           className="cueMenu glassPop"
           onKeyDown={(e) => {
             if (e.key === "Escape") {
@@ -343,13 +383,19 @@ export function CueTools() {
         >
           <div className="cueHeading">
             <strong>
-              {reset
-                ? "恢复默认语速"
-                : pause
-                  ? edit.cue
-                    ? "修改停顿"
-                    : "插入停顿"
-                  : "局部语速"}
+              {edit.kind === "emotionReset"
+                ? "恢复默认情绪"
+                : reset
+                  ? "恢复默认语速"
+                  : emo
+                    ? edit.cue
+                      ? "修改情绪"
+                      : "插入情绪"
+                    : pause
+                      ? edit.cue
+                        ? "修改停顿"
+                        : "插入停顿"
+                      : "局部语速"}
             </strong>
             <button
               className="icon"
@@ -362,44 +408,74 @@ export function CueTools() {
           {!reset && (
             <>
               <div className="cuePresets">
-                {(pause
-                  ? [0.2, 0.3, 0.5, 0.8, 1, 2]
-                  : [0.7, 0.8, 0.9, 1, 1.15, 1.3]
-                ).map((n) => (
-                  <button
-                    key={n}
-                    aria-pressed={Number(value) === n}
-                    onClick={() => apply(edit.kind, n)}
-                  >
-                    {n}
-                    {pause ? " 秒" : "×"}
-                  </button>
-                ))}
+                {emo
+                  ? emotionChoices.map((label) => (
+                      <button
+                        key={label}
+                        aria-pressed={value.trim() === label}
+                        onClick={() => apply("emotion", 0, label)}
+                      >
+                        {label}
+                      </button>
+                    ))
+                  : (pause
+                      ? [0.2, 0.3, 0.5, 0.8, 1, 2]
+                      : [0.7, 0.8, 0.9, 1, 1.15, 1.3]
+                    ).map((n) => (
+                      <button
+                        key={n}
+                        aria-pressed={Number(value) === n}
+                        onClick={() => apply(edit.kind, n)}
+                      >
+                        {n}
+                        {pause ? " 秒" : "×"}
+                      </button>
+                    ))}
               </div>
               <label className="cueNumber">
-                {pause ? "自定义时间" : "自定义语速"}
-                <input
-                  type="number"
-                  ref={input}
-                  min={min}
-                  max={max}
-                  step={pause ? 0.001 : 0.01}
-                  value={value}
-                  onChange={(e) => change(e.target.value)}
-                  aria-invalid={!valid}
-                />
-                {pause ? "秒" : "×"}
+                {emo ? "情绪标签" : pause ? "自定义时间" : "自定义语速"}
+                {emo ? (
+                  <input
+                    type="text"
+                    ref={input}
+                    value={value}
+                    placeholder="如：开心"
+                    onChange={(e) => change(e.target.value)}
+                    aria-invalid={!valid}
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    ref={input}
+                    min={min}
+                    max={max}
+                    step={pause ? 0.001 : 0.01}
+                    value={value}
+                    onChange={(e) => change(e.target.value)}
+                    aria-invalid={!valid}
+                  />
+                )}
+                {emo ? "" : pause ? "秒" : "×"}
               </label>
               <small className={valid ? "" : "error"}>
                 {!valid
-                  ? pause
-                    ? "请输入 0.01–60 秒，最多三位小数"
-                    : "请输入 0.6–1.65 倍，最多两位小数"
-                  : pause
-                    ? "标记位置会取代句间停顿"
-                    : !edit.cue && edit.from !== edit.to
-                      ? "仅调整选中文字，之后自动恢复"
-                      : "从这里开始，直到下一处语速标记"}
+                  ? emo
+                    ? "请输入 1–16 字且不含空格的情绪名"
+                    : pause
+                      ? "请输入 0.01–60 秒，最多三位小数"
+                      : "请输入 0.6–1.65 倍，最多两位小数"
+                  : emo
+                    ? activeVoice?.emotions?.some(
+                        (x: any) =>
+                          x.label?.toLowerCase() === value.trim().toLowerCase(),
+                      )
+                      ? "已匹配当前音色的情绪参考音频"
+                      : "未配置同名槽位时，将回退使用该音色主参考音频"
+                    : pause
+                      ? "标记位置会取代句间停顿"
+                      : !edit.cue && edit.from !== edit.to
+                        ? "仅调整选中文字，之后自动恢复"
+                        : "从这里开始，直到下一处语速标记"}
               </small>
             </>
           )}
@@ -411,9 +487,13 @@ export function CueTools() {
               </button>
             )}
             {!pause && !reset && !edit.cue && edit.from === edit.to && (
-              <button onClick={() => apply("reset")}>
+              <button
+                onClick={() =>
+                  apply(emo ? "emotionReset" : "reset")
+                }
+              >
                 <RotateCcw />
-                恢复默认
+                {emo ? "默认情绪" : "恢复默认"}
               </button>
             )}
             {reset ? (
@@ -436,17 +516,24 @@ export function CueTools() {
 }
 
 export async function previewCues(text: string, o: any) {
-  const plan = await call("run", { op: "cuePreview", text, speed: o.speed });
+  const plan = await call("run", {
+    op: "cuePreview",
+    text,
+    speed: o.speed,
+    emotion: o.emotion || "",
+  });
   modal("节奏预览", { plan });
 }
 export function CuePreview() {
   return (
     <div className="cuePreview scroll">
-      {u.plan.phrases.map(({ pause, speed, text }, i) => (
+      {u.plan.phrases.map(({ pause, speed, emotion, text }: any, i: number) => (
         <React.Fragment key={i}>
           {pause != null && <small>停顿 {pause / 1000} 秒</small>}
           <div>
-            <b>{speed}×</b>
+            <b>
+              {speed}×{emotion ? " · " + emotion : ""}
+            </b>
             <span>{text}</span>
           </div>
         </React.Fragment>

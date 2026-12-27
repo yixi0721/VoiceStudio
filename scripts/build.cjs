@@ -63,6 +63,10 @@ async function build() {
   for (const f of [
     "main.cjs",
     "host.cjs",
+    "storage.cjs",
+    "zip-safe.cjs",
+    "downloader.cjs",
+    "local-api.cjs",
     "engine-lifecycle.cjs",
     "preload.cjs",
     "index.html",

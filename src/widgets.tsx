@@ -33,6 +33,7 @@ import {
   toast,
   choose,
   pick,
+  parentDirectory,
   modal,
   task,
   sec,
@@ -47,6 +48,7 @@ import {
   save,
   service,
   cancel,
+  selectCandidateTake,
 } from "./store";
 export function Icon({ i: I, label, on, cls = "", ...rest }: any) {
   return (
@@ -176,18 +178,27 @@ export function Field({
     </label>
   );
 }
-export function Dir({ o, k, name = "输出目录", type = "folder" }: any) {
+export function Dir({
+  o,
+  k = "output",
+  name = "输出目录",
+  type = "folder",
+  fallbackPath = k === "output" ? u.service.data + "\\Outputs" : "",
+}: any) {
+  const current = typeof o[k] === "string" ? o[k] : "";
+  const path = current || fallbackPath;
   return (
     <button
       className="field dir"
-      title={o[k]}
+      title={path}
       onClick={async () => {
-        let f = await pick(type);
+        const dir = type === "folder" ? current : parentDirectory(current);
+        const f = await pick(type, dir, fallbackPath);
         if (f) set(o, k, f);
       }}
     >
       <span>{name}</span>
-      <small>{o[k]?.split("\\").pop() || "选择"}</small>
+      <small>{path?.split(/[\\/]/).pop() || path || "选择"}</small>
       <FolderOpen size={15} />
     </button>
   );
@@ -228,6 +239,7 @@ export function Avatar({ v, big = false }: any) {
 export { Wave, Listen, Player } from "./playback";
 import { ExpandedPlayer } from "./playback";
 import { initial, expDefaults } from "./store";
+import { buildExportSrt } from "./subtitles";
 function Precision({ val, min, max, step, change, name, suffix, k, disabled }) {
   const [draft, edit] = useState<string | null>(null);
   const digits = (String(step).split(".")[1] || "").length;
@@ -323,7 +335,13 @@ export function Output({ o }: any) {
         step={1}
         k="gain"
       />
-      <Field o={o} k="norm" name="响度归一化" />
+      <Field o={o} k="norm" name="响度归一化（EBU R128）" />
+      <Fold name="人声后期效果">
+        <Field o={o} k="highpass" name="低频切除（80 Hz）" />
+        <Field o={o} k="deess" name="柔和去齿音" />
+        <Field o={o} k="comp" name="人声动态压缩" />
+        <Field o={o} k="room" name="自然空间感" />
+      </Fold>
       <Dir o={o} />
     </>
   );
@@ -335,6 +353,9 @@ export function ExportDialog() {
   const o = u.ex,
     items = u.exports;
   const timed = items.every((x) => x.times);
+  const canSrt =
+    (items.length === 1 || o.merge) &&
+    items.some((x) => (x?.text || x?.name || "").trim());
   return (
     <>
       <Field name="文件名" o={o} k="pattern" />
@@ -350,9 +371,23 @@ export function ExportDialog() {
               {!o.timeline && (
                 <Field name="间隔（秒）" o={o} k="gap" min={0} max={60} />
               )}
+              <Field
+                name="均衡各句响度"
+                type="check"
+                o={o}
+                k="levelSegments"
+              />
             </>
           )}
         </>
+      )}
+      {canSrt && (
+        <Field
+          name="同时生成同步 SRT 字幕"
+          type="check"
+          o={o}
+          k="exportSrt"
+        />
       )}
       <Output o={o} />
       <Actions>
@@ -369,11 +404,25 @@ export function ExportDialog() {
                 times: o.merge && o.timeline ? items.map((x) => x.times) : null,
               },
               "导出中",
-              (r) => {
+              async (r) => {
+                let srtSaved = "";
+                if (canSrt && o.exportSrt && r?.[0]?.path) {
+                  const srtContent = buildExportSrt(items, {
+                    gap: o.gap,
+                    timeline: o.timeline,
+                    merge: o.merge,
+                  });
+                  if (srtContent) {
+                    srtSaved = await call("writeSidecarSrt", {
+                      audioPath: r[0].path,
+                      text: srtContent,
+                    });
+                  }
+                }
                 modal("");
                 s.lastExport = r[0].path.slice(0, r[0].path.lastIndexOf("\\"));
                 update();
-                toast("已导出音频");
+                toast(srtSaved ? "已导出音频与同步 SRT 字幕" : "已导出音频");
               },
             )
           }
@@ -401,8 +450,12 @@ type Confirmation = ConfirmOptions & {
 };
 
 // Only the rendered dialog owns the decision. Closing or dismissing it is safe.
-export function confirmAction(options: ConfirmOptions): Promise<boolean> {
-  if (u.modal || u.closing || u.confirmation) return Promise.resolve(false);
+export function confirmAction(
+  options: ConfirmOptions,
+  fromModal = "",
+): Promise<boolean> {
+  if (u.modal !== fromModal || u.closing || u.confirmation)
+    return Promise.resolve(false);
   return new Promise((resolve) => {
     modal(options.title, {
       confirmation: { ...options, accepted: false, resolve },
@@ -577,6 +630,51 @@ export function Dialog({ children }: any) {
         <p className="error">{u.err}</p>
       )}
     </dialog>
+  );
+}
+export function TakeBar({ rec, o, row }: { rec: any; o: any; row?: any }) {
+  if (!rec) return null;
+  const cands: any[] = rec.candidates || [];
+  const ver = rec.verification;
+  const hasSeed = Number.isFinite(rec.usedSeed) && rec.usedSeed > 0;
+  if (cands.length <= 1 && !ver && !hasSeed) return null;
+  return (
+    <div className="takeBar inline" role="region" aria-label="生成候选与质检">
+      {cands.length > 1 &&
+        cands.map((c, idx) => {
+          const active = rec.path === c.path;
+          const sc = c.verification?.score;
+          return (
+            <button
+              key={c.path || idx}
+              className={active ? "selected" : ""}
+              aria-pressed={active}
+              onClick={() => selectCandidateTake(rec, c, row)}
+            >
+              候选 {idx + 1}
+              {sc != null ? ` · ${Math.round(sc * 100)}%` : ""}
+            </button>
+          );
+        })}
+      {cands.length <= 1 && ver && (
+        <small className={ver.passed ? "" : "error"}>
+          质检 {Math.round((ver.score || 0) * 100)}%
+          {ver.attempts > 1 ? `（第 ${ver.attempts} 次通过）` : ""}
+          {!ver.passed && ver.reason ? ` · ${ver.reason}` : ""}
+        </small>
+      )}
+      {hasSeed && (
+        <button
+          title="将此次合成的随机种子应用到声音设置"
+          onClick={() => {
+            set(o, "seed", rec.usedSeed);
+            toast("已锁定随机种子：" + rec.usedSeed);
+          }}
+        >
+          锁定种子 {rec.usedSeed}
+        </button>
+      )}
+    </div>
   );
 }
 export function Banner() {

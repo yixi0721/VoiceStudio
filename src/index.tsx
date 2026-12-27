@@ -58,6 +58,8 @@ import {
   toast,
   save,
   bridge,
+  formatBytes,
+  importLocalCharacterPack,
 } from "./store";
 import {
   Box,
@@ -70,6 +72,7 @@ import {
   Player,
   Banner,
   Dialog,
+  TakeBar,
 } from "./widgets";
 import {
   Library,
@@ -272,6 +275,25 @@ function Sidebar() {
         </Group>
       </div>
       <div className="pinned">
+        {u.downloads?.some((d: any) => d.status === "downloading") && (() => {
+          const activeDl = u.downloads.find((d: any) => d.status === "downloading");
+          const pct =
+            activeDl.totalBytes > 0
+              ? Math.min(100, Math.round((activeDl.downloadedBytes / activeDl.totalBytes) * 100))
+              : 0;
+          return (
+            <button
+              className="link status"
+              title="查看后台模型下载进度"
+              onClick={() => page(10)}
+            >
+              <i className="online" />
+              <span>
+                下载 {pct}% · {formatBytes(activeDl.speedBps)}/s
+              </span>
+            </button>
+          );
+        })()}
         <button
           className="link status"
           onClick={() => {
@@ -303,6 +325,17 @@ export function Sound() {
       <h3>声音设置</h3>
       <Box>
         <VoiceSelector o={o} />
+        {!!v?.emotions?.length && (
+          <Field
+            o={o}
+            k="emotion"
+            name="情绪槽位"
+            list={[
+              ["", "默认（主参考）"],
+              ...v.emotions.map((em: any) => [em.label, em.label]),
+            ]}
+          />
+        )}
         <Field
           o={o}
           k="version"
@@ -443,7 +476,29 @@ export function Sound() {
         )}
         <Field o={o} k="graph" name="CUDA Graph" />
         <Field o={o} k="flash" name="Flash Attention" />
+        <Field
+          o={o}
+          k="takes"
+          name="候选抽卡数"
+          list={[
+            [1, "1 条（默认）"],
+            [2, "2 条并排选优"],
+            [3, "3 条并排选优"],
+            [4, "4 条并排选优"],
+          ]}
+        />
+        <Field o={o} k="verifyAsr" name="本地 ASR 合成质检重抽" />
         <Field o={o} k="cache" name="复用相同历史结果" />
+        <button className="field" onClick={() => modal("发音词典")}>
+          <span>发音词典与文本清洗</span>
+          <small>
+            {s.lexiconOpt?.enabled !== false &&
+            (s.lexicon || []).some((r) => r.enabled !== false)
+              ? (s.lexicon || []).filter((r) => r.enabled !== false).length +
+                " 条生效"
+              : "配置"}
+          </small>
+        </button>
         <button
           onClick={() => {
             Object.assign(o, clone(initial), {
@@ -481,6 +536,8 @@ async function textImport(paths?) {
   update();
 }
 function Editor() {
+  const latest =
+    s.history[0] && s.history[0].text === s.draft ? s.history[0] : null;
   return (
     <div className="editor">
       <CueInput
@@ -489,6 +546,7 @@ function Editor() {
         value={s.draft}
         onChange={(e) => set(s, "draft", e.target.value)}
       />
+      <TakeBar rec={latest} o={s.tts} />
       <Row>
         <button onClick={() => textImport()}>
           <FileText />
@@ -602,6 +660,8 @@ function App() {
         else if (n === 7 && /\.(jsonl?|list)$/i.test(files[0]))
           loadLabels(files[0]);
         else if (n >= 4 && n <= 8) importAudio(files);
+        else if (n === 10 && /\.zip$/i.test(files[0]))
+          void importLocalCharacterPack(files[0]);
         else if (n === 10 && /\.(pth|ckpt)$/i.test(files[0]))
           modal("导入权重", { importPath: files[0], modelV: "v2" });
       }}
@@ -619,6 +679,17 @@ function App() {
             </>
           )}
           {items[n]}
+          {n < 2 && (
+            <button
+              className="projectSwitch"
+              title="切换或管理配音工程"
+              onClick={() => modal("配音工程")}
+            >
+              <span>/</span>
+              <b>{s.projectName || "默认工程"}</b>
+              <ChevronDown size={14} />
+            </button>
+          )}
         </div>
         <NavControls />
         <Icon

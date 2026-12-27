@@ -1,5 +1,11 @@
 import React, { useState, useEffect } from "react";
 import { CueInput, CueTools } from "./Rhythm";
+import { buildExportSrt } from "./subtitles";
+import {
+  normalizeReferenceLanguage,
+  referenceAsr,
+  referenceLanguage,
+} from "./voice-language";
 import {
   Plus,
   LayoutGrid,
@@ -74,22 +80,32 @@ import {
   ConfirmBody,
   Field,
   Fold,
+  TakeBar,
 } from "./widgets";
 export function createVoice(v = null, path = "") {
+  const editing = v ? clone(v) : null;
+  if (editing)
+    editing.lang = normalizeReferenceLanguage(
+      editing.text,
+      editing.lang,
+      editing.langManual,
+    );
   modal(v ? "编辑音色" : "创建音色", {
     wizard: v ? 2 : 0,
     asrKey: "",
-    editing: v
-      ? clone(v)
+    voiceSelection: 0,
+    editing: editing
+      ? editing
       : {
           id: uid(),
           name: "",
           text: "",
-          lang: "中文",
+          lang: "",
           category: "",
           tags: "",
           memo: "",
           extra: [],
+          emotions: [],
           fav: true,
         },
     start: 0,
@@ -101,6 +117,8 @@ export function createVoice(v = null, path = "") {
 async function selectFile(f, auto = true) {
   if (!f) return;
   const v = u.editing;
+  const selection = ++u.voiceSelection;
+  const current = () => u.editing === v && selection === u.voiceSelection;
   let info;
   try {
     info = await peaks(f);
@@ -109,10 +127,11 @@ async function selectFile(f, auto = true) {
     f = a.path;
     info = await peaks(f);
   }
-  if (v !== u.editing) return;
+  if (!current()) return;
   if (auto) {
     u.wizard = 1;
     v.text = "";
+    if (!v.langManual) v.lang = "";
     u.asrKey = "";
   }
   Object.assign(v, { path: f, duration: info.duration });
@@ -120,47 +139,55 @@ async function selectFile(f, auto = true) {
   u.start = 0;
   u.end = Math.min(10, info.duration);
   view();
+  if (u.voiceAsr) await u.voiceAsr;
   if (
     auto &&
+    current() &&
+    !v.text &&
+    !u.asrKey &&
     s.opt.autoAsr &&
-    info.duration >= 3 &&
-    info.duration <= 10 &&
+    u.end - u.start >= 3 &&
+    u.end - u.start <= 10 &&
     !u.busy
   )
-    transcribe();
+    await transcribe();
+}
+function referenceKey(v) {
+  // A detected language is a result, not a new transcription request.
+  return [v.path, u.start, u.end, v.langManual ? v.lang : ""].join("/");
 }
 async function transcribe() {
   const v = u.editing;
-  const key = [v.path, u.start, u.end, v.lang].join("/"),
+  const key = referenceKey(v),
+    selection = u.voiceSelection,
     original = v.text;
   u.asrKey = key;
   u.err = "";
-  let asr = { ...s.asr };
-  if (
-    asr.asr === "达摩" &&
-    !["中文", "粤语"].includes(v.lang) &&
-    asr.SenseVoice
-  ) {
-    asr.asr = "SenseVoice";
-    asr.asrDir = asr.SenseVoice;
-    asr.language = "auto";
-  } else if (asr.asr === "达摩") {
-    asr.language = v.lang === "粤语" ? "yue" : "zh";
-  }
-  await task(
+  const asr = referenceAsr(s.asr, v.langManual ? v.lang : "");
+  const pending = task(
     { ...asr, op: "asr", files: [v.path], start: u.start, end: u.end },
     "识别参考音频",
     (r) => {
       if (
         u.editing === v &&
-        key === [v.path, u.start, u.end, v.lang].join("/") &&
+        selection === u.voiceSelection &&
+        u.asrKey === key &&
+        key === referenceKey(v) &&
         original === v.text
       ) {
         v.text = r[0].text;
-        if (s.opt.autoAsr && u.wizard === 1) u.wizard = 2;
+        if (!v.langManual)
+          v.lang = referenceLanguage(v.text, r[0].language) || v.lang;
+        if (s.opt.autoAsr && u.wizard === 1 && v.duration <= 10) u.wizard = 2;
       }
     },
   );
+  u.voiceAsr = pending;
+  try {
+    await pending;
+  } finally {
+    if (u.voiceAsr === pending) u.voiceAsr = null;
+  }
 }
 async function record() {
   if (u.rec) {
@@ -196,6 +223,7 @@ async function record() {
 }
 async function voiceSave() {
   const v = u.editing;
+  v.lang = normalizeReferenceLanguage(v.text, v.lang, v.langManual) || "中文";
   let a = await task(
     {
       op: "reference",
@@ -218,7 +246,36 @@ async function voiceSave() {
   }
   if (v.cover && !v.cover.includes("\\Covers\\"))
     v.cover = await call("image", v.cover);
-  Object.assign(v, { path: a.path, duration: a.duration, extra });
+  const savedEmotions = [];
+  for (const em of v.emotions || []) {
+    if (!em?.label?.trim() || !em?.path) continue;
+    let emPath = em.path;
+    if (!emPath.includes("\\Voices\\")) {
+      const refRes = await task(
+        {
+          op: "reference",
+          files: [emPath],
+          output: s.opt.voices,
+        },
+        "保存情绪参考 · " + em.label,
+      );
+      if (!refRes) return;
+      emPath = refRes.path;
+    }
+    savedEmotions.push({
+      id: em.id || uid(),
+      label: em.label.trim(),
+      path: emPath,
+      text: (em.text || v.text || "").trim(),
+      lang: em.lang || v.lang || "中文",
+    });
+  }
+  Object.assign(v, {
+    path: a.path,
+    duration: a.duration,
+    extra,
+    emotions: savedEmotions,
+  });
   s.voices = [v, ...s.voices.filter((x) => x.id !== v.id)];
   chooseVoice(v, s.page === 1 ? s.queue[u.qIndex]?.params || s.tts : s.tts);
   modal("");
@@ -268,7 +325,7 @@ export function VoiceDialog() {
       list={[["", "不绑定"], ...versions.map((x) => [x, title(x)])]}
     />
   );
-  const key = [v.path, u.start, u.end, v.lang].join("/");
+  const key = referenceKey(v);
   function step(n) {
     if (n < 0 || n > 3) return;
     if (
@@ -333,7 +390,7 @@ export function VoiceDialog() {
                 试听选段
               </button>
               <small>
-                {v.lang} · {len.toFixed(2)} 秒
+                {v.lang || "中文"} · {len.toFixed(2)} 秒
               </small>
             </Row>
           </>
@@ -428,7 +485,20 @@ export function VoiceDialog() {
             </Row>
           </>
         )}
-        {stage < 3 && <Field name="参考语言" list={langs} o={v} k="lang" />}
+        {stage < 3 && (
+          <Field
+            name="参考语言"
+            list={[["", "自动判断"], ...langs]}
+            o={v}
+            k="lang"
+            on={(language) => {
+              v.langManual = !!language;
+              v.lang = language || referenceLanguage(v.text);
+              u.asrKey = "";
+              view();
+            }}
+          />
+        )}
         {stage === 2 && (
           <>
             <Row>
@@ -441,7 +511,12 @@ export function VoiceDialog() {
             <textarea
               rows={3}
               value={v.text}
-              onChange={(e) => set(v, "text", e.target.value)}
+              onChange={(e) => {
+                v.text = e.target.value;
+                if (!v.langManual) v.lang = referenceLanguage(v.text) || v.lang;
+                u.asrKey = "";
+                view();
+              }}
               placeholder="请核对录音中实际说出的内容"
             />
             {!v.text.trim() && (
@@ -473,6 +548,97 @@ export function VoiceDialog() {
             {!!v.extra?.length && (
               <button onClick={() => set(v, "extra", [])}>清空</button>
             )}
+            <Fold
+              name={
+                "多情绪参考槽位 · " + ((v.emotions && v.emotions.length) || 0)
+              }
+            >
+              <div className="inline" style={{ flexWrap: "wrap", padding: "6px 0" }}>
+                {["开心", "愤怒", "悲伤", "低语", "激动", "严肃"].map((preset) => (
+                  <button
+                    key={preset}
+                    className="outline"
+                    style={{ minHeight: 28, padding: "0 10px", fontSize: 12 }}
+                    onClick={async () => {
+                      const f = await pick("audio");
+                      if (!f) return;
+                      const slot: any = {
+                        id: uid(),
+                        label: preset,
+                        path: f,
+                        text: "",
+                        lang: v.lang || "中文",
+                      };
+                      v.emotions = [...(v.emotions || []), slot];
+                      view();
+                      if (s.opt.autoAsr && !u.busy) {
+                        const asr = referenceAsr(s.asr, v.langManual ? v.lang : "");
+                        await task(
+                          { ...asr, op: "asr", files: [f] },
+                          "识别情绪参考",
+                          (r) => {
+                            if (!r?.[0]?.text || slot.text || !v.emotions.includes(slot))
+                              return;
+                            slot.text = r[0].text;
+                            if (!v.langManual)
+                              slot.lang = referenceLanguage(slot.text, r[0].language) || slot.lang;
+                          },
+                        );
+                      }
+                    }}
+                  >
+                    <Plus size={13} />
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              {(v.emotions || []).map((em: any, idx: number) => (
+                <div
+                  key={em.id || idx}
+                  style={{
+                    borderTop: "1px solid var(--line)",
+                    padding: "8px 0",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <Row>
+                    <input
+                      value={em.label}
+                      placeholder="情绪名"
+                      style={{ width: 92, fontWeight: 500 }}
+                      onChange={(e) => {
+                        em.label = e.target.value;
+                        view();
+                      }}
+                    />
+                    <small className="flex">{fileName(em.path)}</small>
+                    <Icon
+                      i={Play}
+                      label="试听情绪片段"
+                      on={() => play({ path: em.path, name: v.name + " · " + em.label })}
+                    />
+                    <Icon
+                      i={Trash2}
+                      label="移除情绪槽位"
+                      on={() => {
+                        v.emotions = v.emotions.filter((x: any) => x !== em);
+                        view();
+                      }}
+                    />
+                  </Row>
+                  <input
+                    value={em.text || ""}
+                    placeholder="该情绪音频对应的参考文本"
+                    onChange={(e) => {
+                      em.text = e.target.value;
+                      view();
+                    }}
+                  />
+                </div>
+              ))}
+            </Fold>
           </>
         )}
       </div>
@@ -594,6 +760,7 @@ export function Library() {
                   <b>{v.name}</b>
                   <small>
                     {v.category} · {v.lang} {v.tags}
+                    {v.emotions?.length ? ` · ${v.emotions.length} 种情绪` : ""}
                   </small>
                 </div>
               </div>
@@ -666,12 +833,62 @@ function stamp(t) {
   let [h, m, x] = t.replace(",", ".").split(":").map(Number);
   return h * 3600 + m * 60 + x;
 }
+function parseDialogueScriptLine(rawText: string, baseParams: any) {
+  const trimmed = rawText.trim();
+  const m =
+    /^(?:\[([^\]\r\n:：]{1,24})(?:[:：]([^\]\r\n]{1,16}))?\]|([^:：（(\[\r\n]{1,24})(?:[（(]([^）)\r\n]{1,16})[）)])?\s*[:：])\s*(.+)$/.exec(
+      trimmed,
+    );
+  if (!m) return { text: rawText, params: clone(baseParams), matched: false };
+  const speaker = (m[1] || m[3] || "").trim().toLowerCase();
+  const emo = (m[2] || m[4] || "").trim();
+  const body = m[5];
+  const matchedVoice = (s.voices || []).find(
+    (v: any) => String(v.name || "").trim().toLowerCase() === speaker,
+  );
+  if (!matchedVoice) {
+    return { text: rawText, params: clone(baseParams), matched: false };
+  }
+  const params = clone(baseParams);
+  params.voice = matchedVoice.id;
+  if (matchedVoice.model) {
+    params.version = matchedVoice.model;
+  }
+  if (emo) {
+    const slot = (matchedVoice.emotions || []).find(
+      (x: any) => String(x.label || "").trim().toLowerCase() === emo.toLowerCase(),
+    );
+    params.emotion = slot ? slot.label : emo;
+  } else {
+    params.emotion = "";
+  }
+  return { text: body, params, matched: true };
+}
+
 function enqueue(lines, at = s.queue.length) {
+  let castMatches = 0;
   let rows = lines
     .filter((x) => x.text.trim())
-    .map((x) => ({ ...x, id: uid(), params: clone(s.tts), status: "等待" }));
+    .map((x) => {
+      const parsed = parseDialogueScriptLine(x.text, s.tts);
+      if (parsed.matched) castMatches++;
+      return {
+        ...x,
+        text: parsed.text,
+        id: uid(),
+        params: parsed.params,
+        status: "等待",
+      };
+    });
   s.queue.splice(at, 0, ...rows);
-  if (rows.length) toast("已添加 " + rows.length + " 条任务");
+  if (rows.length) {
+    toast(
+      "已添加 " +
+        rows.length +
+        " 条任务" +
+        (castMatches ? `（自动匹配 ${castMatches} 条角色台词）` : ""),
+    );
+  }
   u.qIndex = Math.min(at, s.queue.length - 1);
   s.batchText = "";
   update();
@@ -741,17 +958,52 @@ function more(list) {
     )
   );
 }
+function orderRowsByWeightGroup(rows: any[]): { ordered: any[]; grouped: boolean } {
+  if (
+    s.opt?.groupBatchWeights === false ||
+    rows.length <= 2 ||
+    rows.some((r) => r.params?.freeze)
+  ) {
+    return { ordered: rows, grouped: false };
+  }
+  const keyOf = (r: any) =>
+    [
+      r.params?.version || "v5turbo",
+      r.params?.sovits || "",
+      r.params?.gpt || "",
+    ].join("||");
+
+  let transitions = 0;
+  for (let i = 1; i < rows.length; i++) {
+    if (keyOf(rows[i]) !== keyOf(rows[i - 1])) transitions++;
+  }
+  const buckets = new Map<string, any[]>();
+  for (const r of rows) {
+    const k = keyOf(r);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k)!.push(r);
+  }
+  if (buckets.size <= 1 || transitions <= buckets.size - 1) {
+    return { ordered: rows, grouped: false };
+  }
+  const ordered: any[] = [];
+  for (const group of buckets.values()) ordered.push(...group);
+  return { ordered, grouped: true };
+}
+
 async function queue(rows) {
   if (u.running || u.busy) return;
+  const { ordered, grouped } = orderRowsByWeightGroup(rows);
   u.running = true;
   u.stage = "idle";
   u.abort = u.paused = false;
   u.count = 0;
-  u.total = rows.length;
+  u.total = ordered.length;
   u.started = Date.now();
+  if (grouped) toast("已按模型权重分组调度，减少显存切模开销");
   view();
   try {
-    for (const r of rows) {
+    for (const r of ordered) {
       while (u.paused && !u.abort)
         await new Promise((res) => setTimeout(res, 300));
       if (u.abort) break;
@@ -865,8 +1117,12 @@ export function Batch() {
               }}
             />
             <small>
-              {voices(r.params)?.name || "请选择音色"} ·{" "}
+              {voices(r.params)?.name || "请选择音色"}
+              {r.params.emotion ? `(${r.params.emotion})` : ""} ·{" "}
               {title(r.params.version)} · {r.params.lang}
+              {r.result?.verification
+                ? ` · ${Math.round(r.result.verification.score * 100)}%`
+                : ""}
             </small>
             <small title={r.status}>{r.status}</small>
             <Listen item={r.result} />
@@ -913,6 +1169,13 @@ export function Batch() {
         )}
         {more(list)}
       </div>
+      {list[u.qIndex]?.result && (
+        <TakeBar
+          rec={list[u.qIndex].result}
+          o={list[u.qIndex].params}
+          row={list[u.qIndex]}
+        />
+      )}
       <Row>
         <div className="inline">
           {all(list)}
@@ -922,11 +1185,30 @@ export function Batch() {
               exportBox(
                 sel
                   .filter((x) => x.result)
-                  .map((x) => ({ ...x.result, times: x.times })),
+                  .map((x) => ({ ...x.result, text: x.text, times: x.times })),
               )
             }
           >
             导出
+          </button>
+          <button
+            disabled={!sel.some((x) => x.result)}
+            title="根据实际生成时长与间隔反向导出对齐的 SRT 字幕"
+            onClick={async () => {
+              const ready = sel
+                .filter((x) => x.result)
+                .map((x) => ({ ...x.result, text: x.text, times: x.times }));
+              const srtText = buildExportSrt(ready, {
+                gap: s.opt.batchGap ?? 0.3,
+                timeline: ready.every((x) => Array.isArray(x.times)),
+                merge: true,
+              });
+              if (!srtText) return toast("暂无可导出的字幕条目");
+              const saved = await call("saveText", { text: srtText, ext: "srt" });
+              if (saved) toast("已导出同步 SRT 字幕");
+            }}
+          >
+            导出 SRT
           </button>
           <button
             disabled={u.running || !sel.some((x) => x.status === "失败")}

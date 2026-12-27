@@ -7,7 +7,7 @@ import tempfile
 import numpy as np
 import soundfile as sf
 
-from cues import groups
+from cues import HAS_VOICE, groups
 
 LANG = {
     "中文": "zh",
@@ -29,14 +29,25 @@ def energy(a, sr):
     return np.sqrt(np.mean(frames * frames, axis=1)), hop
 
 
-def take(path):
+class SilentTakeError(ValueError):
+    """TTS returned silence or a brief transient instead of speech."""
+
+
+def take(path, text=""):
     raw, sr = sf.read(str(path), dtype="float32", always_2d=True)
     x = raw.mean(axis=1)
     if sr < 8000 or len(x) < sr * 0.05 or not np.isfinite(x).all():
-        raise ValueError("语音片段不完整，请重试或合并过短的文字")
+        raise SilentTakeError("语音片段不完整，请检查参考语言和配音语言或合并过短的文字")
     e, _ = energy(x, sr)
-    if np.count_nonzero(e > 0.0016) < 9:
-        raise ValueError("合成片段接近静音，请检查参考语言或合并过短的文字")
+    # Failed decodes can contain a click followed by the engine's quiet tail.
+    # Count active 5 ms frames before pauses are inserted. Lower the gate for
+    # quiet voices and allow particularly short one- or two-character takes.
+    gate = float(np.clip(np.max(e) * 0.1, 0.0001, 0.0016))
+    minimum = 9 if len(HAS_VOICE.findall(text)) <= 2 else 12
+    if np.count_nonzero(e > gate) < minimum:
+        raise SilentTakeError(
+            "合成结果接近静音，请检查参考语言是否与参考音频一致、配音语言是否与文案一致，或更换参考片段"
+        )
     return x, sr
 
 
@@ -209,10 +220,18 @@ def compose(plan, mode, lang, folder, cache, output, synth, notify, default_gap)
         raise ValueError("请输入需要合成的内容")
     stats = dict(mode=mode, pauses=[], parts=[], aligned=0, acoustic=0, fallback=0)
 
+    def _call_synth(text, speed, together, emotion=""):
+        try:
+            return synth(text, speed, together, emotion)
+        except TypeError:
+            return synth(text, speed, together)
+
     def reads(group):
+        emo = getattr(group[0], "emotion", "")
         if len(group) > 1:
             words = coherent_text(group, lang)
-            x, sr = take(synth("".join(words), group[0].speed, True))
+            text = "".join(words)
+            x, sr = take(_call_synth(text, group[0].speed, True, emo), text)
             anchors = align.anchors(x, sr, words)
             indices = locate(x, sr, words, anchors)
             if indices:
@@ -229,10 +248,14 @@ def compose(plan, mode, lang, folder, cache, output, synth, notify, default_gap)
             stats["fallback"] += len(group) - 1
             notify("缺少安全停顿，改为分段合成")
         for p in group:
-            x, sr = take(synth(p.text, p.speed, False))
+            x, sr = take(
+                _call_synth(p.text, p.speed, False, getattr(p, "emotion", "")), p.text
+            )
             yield p, x, sr
 
     # Keep aborted renders outside the user's output library.
+    if cache:
+        Path(cache).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="rhythm-", dir=cache) as tmp:
         path = Path(tmp) / "take.wav"
         stream = None
@@ -271,7 +294,13 @@ def compose(plan, mode, lang, folder, cache, output, synth, notify, default_gap)
                         not last or bool(plan.tail),
                     )
                     stats["parts"].append(
-                        dict(start=stream.tell(), frames=len(y), speed=phrase.speed)
+                        dict(
+                            start=stream.tell(),
+                            frames=len(y),
+                            speed=phrase.speed,
+                            emotion=getattr(phrase, "emotion", ""),
+                            text=phrase.text,
+                        )
                     )
                     stream.write(y)
             if plan.tail:
