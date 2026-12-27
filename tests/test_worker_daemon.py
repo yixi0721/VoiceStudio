@@ -13,6 +13,30 @@ WORKER = ROOT / "backend" / "worker.py"
 
 
 class WorkerDaemonTests(unittest.TestCase):
+    @unittest.skipUnless(
+        sys.platform == "win32"
+        and (Path(sys.executable).parent / "Lib/site-packages/nvidia/cudnn/bin").is_dir()
+        and (Path(sys.executable).parent / "Lib/site-packages/faster_whisper").is_dir(),
+        "Requires a Windows runtime with bundled cuDNN and Faster Whisper",
+    )
+    def test_offline_whisper_import_in_fresh_cpu_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [
+                    sys.executable, "-I", "-B", "-X", "utf8", "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]); "
+                    "import worker; from faster_whisper import WhisperModel",
+                    str(WORKER.parent),
+                ],
+                cwd=tmp,
+                env=dict(os.environ, STUDIO_DATA=tmp, CUDA_VISIBLE_DEVICES="-1"),
+                capture_output=True,
+                text=True,
+                encoding="utf8",
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_ndjson_multiplexing_and_error_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, STUDIO_DATA=tmp, PYTHONUTF8="1")

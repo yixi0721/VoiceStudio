@@ -15,6 +15,13 @@ DATA = Path(os.environ["STUDIO_DATA"])
 CACHE = DATA / "Cache"
 PRE = Path("GPT_SoVITS/pretrained_models")
 CACHE.mkdir(exist_ok=True, parents=True)
+# V5 ships the cuDNN required by CTranslate2 separately from PyTorch.
+# Even CPU Whisper imports need it. Keep the handle for the worker's lifetime.
+if sys.platform == "win32":
+    _cudnn_bin = Path(sys.executable).parent / "Lib/site-packages/nvidia/cudnn/bin"
+    if _cudnn_bin.is_dir():
+        _cudnn_handle = os.add_dll_directory(str(_cudnn_bin))
+
 sys.path[:0] = [
     str(HERE),
     str(ROOT),

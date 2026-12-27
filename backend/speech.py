@@ -1,5 +1,6 @@
 from common import *
 import random
+import re
 import urllib.request
 from cues import parse, legacy_lines
 
@@ -45,16 +46,24 @@ def _resolve_reference(voice, emotion_label, fallback_ref_lang):
                 continue
             slot_label = str(slot.get("label") or "").strip().lower()
             if slot_label == label and slot.get("path"):
-                return (
-                    slot["path"],
-                    slot.get("text") or voice.get("text", ""),
-                    fallback_ref_lang or slot.get("lang") or voice.get("lang", "中文"),
-                )
-    return (
-        voice["path"],
-        voice.get("text", ""),
-        fallback_ref_lang or voice.get("lang", "中文"),
-    )
+                ref_text = slot.get("text") or voice.get("text", "")
+                ref_lang = fallback_ref_lang or slot.get("lang") or voice.get("lang", "中文")
+                if not fallback_ref_lang and not voice.get("langManual"):
+                    ref_lang = _infer_reference_language(ref_text, ref_lang)
+                return slot["path"], ref_text, ref_lang
+    ref_text = voice.get("text", "")
+    ref_lang = fallback_ref_lang or voice.get("lang", "中文")
+    if not fallback_ref_lang and not voice.get("langManual"):
+        ref_lang = _infer_reference_language(ref_text, ref_lang)
+    return voice["path"], ref_text, ref_lang
+
+
+def _infer_reference_language(text, language):
+    if re.search(r"[\u3040-\u30ff\u31f0-\u31ff]", str(text or "")):
+        return "日文"
+    if re.search(r"[\uac00-\ud7af]", str(text or "")):
+        return "韩文"
+    return language
 
 
 def generate(o):
@@ -94,6 +103,8 @@ def generate(o):
         )
     if o.get("loadOnly"):
         return dict(loaded=True)
+    from rhythm import SilentTakeError, compose, take
+
     voice = o["voice"]
     free = bool(o.get("free")) and o["version"].startswith(("v1", "v2"))
     # Validate primary and any referenced emotion clips upfront
@@ -152,6 +163,17 @@ def generate(o):
     max_retries = max(0, min(3, int(o.get("verifyRetries", 2)))) if verify_enabled else 0
     verify_threshold = float(o.get("verifyThreshold", 0.76))
     base_seed = int(o.get("seed", -1))
+    # Retry a single stochastic local render once. Reuse the verification
+    # budget when enabled and never replay a long script, fixed seed or freeze.
+    retry_silence = (
+        len(parts) == 1
+        and requested_takes == 1
+        and base_seed == -1
+        and not o.get("freeze")
+        and (o.get("backendType") or "gradio") in ("gradio", "gsv-api-v2")
+    )
+    if retry_silence and not verify_enabled:
+        max_retries = 1
 
     def synthesize_one_take(take_idx: int, total_takes: int, seed_override: int):
         out = unique(
@@ -165,8 +187,6 @@ def generate(o):
         render_fn = make_renderer(seed_override)
         prefix = f"[候选 {take_idx}/{total_takes}] " if total_takes > 1 else ""
         if plan:
-            from rhythm import compose
-
             take_meta["timing"] = compose(
                 plan,
                 o.get("pauseMode", "natural"),
@@ -184,7 +204,9 @@ def generate(o):
             audio = []
             for i, t in enumerate(parts):
                 progress(f"{prefix}正在合成 {i + 1} / {len(parts)}")
-                audio.append(render_fn(t, o["speed"], False, default_emotion))
+                path = render_fn(t, o["speed"], False, default_emotion)
+                take(path, t)
+                audio.append(path)
             if len(audio) > 1:
                 join(audio, out)
             else:
@@ -205,7 +227,15 @@ def generate(o):
         for retry in range(max_retries + 1):
             attempts += 1
             cur_seed = pick_seed(t_idx + retry * 7)
-            out_path, meta = synthesize_one_take(t_idx + 1, requested_takes, cur_seed)
+            try:
+                out_path, meta = synthesize_one_take(t_idx + 1, requested_takes, cur_seed)
+            except SilentTakeError:
+                if retry_silence and retry == 0 and retry < max_retries:
+                    progress("合成结果接近静音，正在重新生成一次")
+                    continue
+                if best_candidate or candidates or t_idx + 1 < requested_takes:
+                    break
+                raise
             ver = None
             if verify_enabled:
                 from verify_tts import evaluate_take
@@ -242,7 +272,8 @@ def generate(o):
             if not ver or ver.get("passed") or retry >= max_retries:
                 break
             progress(f"质检发现{ver.get('reason') or '偏差'}（{int(ver['score']*100)}%），自动重抽 {retry + 1}/{max_retries}")
-        candidates.append(best_candidate)
+        if best_candidate is not None:
+            candidates.append(best_candidate)
 
     # Select highest-verified candidate (or first if unverified) as primary take
     primary = max(
