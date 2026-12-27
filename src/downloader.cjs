@@ -19,6 +19,12 @@ const PRESET_AUDIO_MODELS = [
     provider: "hf",
     url: "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo",
     marker: "model.bin",
+    supportFiles: [
+      "config.json",
+      "tokenizer.json",
+      "preprocessor_config.json",
+      "vocabulary.json",
+    ],
     approxSize: "1.62 GB",
     desc: "1.2 自然停顿强制对齐与多语种高精度离线语音识别",
   },
@@ -30,6 +36,12 @@ const PRESET_AUDIO_MODELS = [
     provider: "hf",
     url: "https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
     marker: "model.pt",
+    supportFiles: [
+      "config.yaml",
+      "configuration.json",
+      "am.mvn",
+      "chn_jpn_yue_eng_ko_spectok.bpe.model",
+    ],
     approxSize: "0.94 GB",
     desc: "中英日韩粤多语种快速离线识别（创建音色可自动调用）",
   },
@@ -41,6 +53,13 @@ const PRESET_AUDIO_MODELS = [
     provider: "hf",
     url: "https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-2512",
     marker: "model.pt",
+    supportFiles: [
+      "config.yaml",
+      "configuration.json",
+      "Qwen3-0.6B/config.json",
+      "Qwen3-0.6B/tokenizer.json",
+      "Qwen3-0.6B/tokenizer_config.json",
+    ],
     approxSize: "2.15 GB",
     desc: "FunAudioLLM 端侧增强语音识别大模型",
   },
@@ -52,6 +71,7 @@ const PRESET_AUDIO_MODELS = [
     provider: "modelscope",
     url: "https://modelscope.cn/models/damo/speech_frcrn_ans_cirm_16k",
     marker: "pytorch_model.bin",
+    supportFiles: ["configuration.json"],
     approxSize: "0.05 GB",
     desc: "ModelScope 离线神经网络人声降噪模型",
   },
@@ -665,6 +685,7 @@ async function downloadFileResumable({
   signal,
   onProgress,
 }) {
+  signal?.throwIfAborted();
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   const partPath = destPath + ".part";
 
@@ -744,10 +765,14 @@ async function downloadFileResumable({
         onProgress?.(received, total);
       }
     } finally {
-      await new Promise((resolve) => out.end(resolve));
+      await new Promise((resolve) => {
+        out.once("close", resolve);
+        out.end();
+      });
     }
   }
 
+  signal?.throwIfAborted();
   const finalStat = fs.statSync(partPath);
   if (expectedSize > 0 && finalStat.size !== expectedSize) {
     throw Error(
@@ -756,6 +781,7 @@ async function downloadFileResumable({
   }
   if (expectedSha256) {
     const actualSha = await computeFileSha256(partPath);
+    signal?.throwIfAborted();
     if (actualSha !== expectedSha256.toLowerCase()) {
       try {
         fs.unlinkSync(partPath);
@@ -977,6 +1003,7 @@ function createDownloadManager({ onUpdate, onComplete }) {
           proxy: job.proxy,
           signal: ac.signal,
           onProgress(fileBytes, discoveredTotal) {
+            if (ac.signal.aborted) return;
             if (!fileItem.size && discoveredTotal > 0) {
               fileItem.size = discoveredTotal;
               job.totalBytes = job.files.reduce((a, x) => a + (x.size || 0), 0);
@@ -1003,6 +1030,7 @@ function createDownloadManager({ onUpdate, onComplete }) {
           },
         });
 
+        if (ac.signal.aborted) return;
         fileItem.done = true;
         if (!fileItem.size && fs.existsSync(fileItem.destPath)) {
           fileItem.size = fs.statSync(fileItem.destPath).size;
@@ -1037,13 +1065,16 @@ function createDownloadManager({ onUpdate, onComplete }) {
       if (!job.totalBytes) job.totalBytes = job.downloadedBytes;
 
       if (onComplete) {
-        job.summary = await onComplete(job, [...new Set(producedFiles)]);
+        const summary = await onComplete(job, [...new Set(producedFiles)], ac.signal);
+        if (ac.signal.aborted) return;
+        job.summary = summary;
       }
       job.status = "completed";
       notify();
     } catch (err) {
+      if (ac.signal.aborted) return;
       job.speedBps = 0;
-      if (job.status === "paused" || job.status === "cancelled" || err?.name === "AbortError") {
+      if (err?.name === "AbortError") {
         if (job.status === "downloading") job.status = "paused";
         notify();
         return;
@@ -1053,6 +1084,7 @@ function createDownloadManager({ onUpdate, onComplete }) {
       notify();
     } finally {
       controllers.delete(job.id);
+      if (job.discardParts) removeParts(job);
     }
   }
 
@@ -1078,21 +1110,34 @@ function createDownloadManager({ onUpdate, onComplete }) {
     }
   }
 
+  function removeParts(job) {
+    // Another queued/paused job may still need the same partial download.
+    const retained = new Set();
+    for (const other of jobs.values()) {
+      if (other.status !== "completed")
+        for (const file of other.files) retained.add(file.destPath.toLowerCase());
+    }
+    for (const file of job.files) {
+      if (retained.has(file.destPath.toLowerCase())) continue;
+      try {
+        fs.unlinkSync(file.destPath + ".part");
+      } catch {}
+    }
+  }
+
   function cancelJob(id, cleanupParts = true) {
     const job = jobs.get(id);
     if (!job) return;
+    if (job.status === "completed") return removeFinishedJob(id);
+    jobs.delete(id);
     job.status = "cancelled";
     job.speedBps = 0;
-    controllers.get(id)?.abort();
-    if (cleanupParts) {
-      for (const f of job.files) {
-        const part = f.destPath + ".part";
-        try {
-          if (fs.existsSync(part)) fs.unlinkSync(part);
-        } catch {}
-      }
-    }
-    jobs.delete(id);
+    const controller = controllers.get(id);
+    // Hide the row now. An active writer must close before removing its .part.
+    if (controller) {
+      job.discardParts = cleanupParts;
+      controller.abort();
+    } else if (cleanupParts) removeParts(job);
     notify();
   }
 

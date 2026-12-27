@@ -20,6 +20,93 @@ const {
 } = require("../src/downloader.cjs");
 const { openStorage } = require("../src/storage.cjs");
 
+test("cancel removes queued, paused, running and failed jobs and leaves the queue usable", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vs-cancel-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const started = Promise.withResolvers();
+  const done = Promise.withResolvers();
+  const snapshots = [];
+  const completed = [];
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    if (url.endsWith("failed.bin")) return new Response(null, { status: 404 });
+    if (!url.endsWith("running.bin")) return new Response("ready");
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from("first chunk"));
+        signal.addEventListener("abort", () => controller.error(signal.reason));
+      },
+    }));
+  });
+  const manager = createDownloadManager({
+    onUpdate(jobs) {
+      snapshots.push(jobs.map((j) => j.id));
+      if (jobs.some((j) => j.title === "running" && j.downloadedBytes)) started.resolve();
+      if (jobs.some((j) => j.status === "completed")) done.resolve();
+    },
+    onComplete(job) {
+      completed.push(job.title);
+    },
+  });
+  const add = (title) => manager.enqueueJob({
+    targetDir: dir,
+    title,
+    files: [{ url: "https://example.invalid/" + title + ".bin", relPath: title + ".bin" }],
+  }).id;
+  const running = add("running");
+  const queued = add("queued");
+  const paused = add("paused");
+  manager.pauseJob(paused);
+  const failed = add("failed");
+  const ready = add("ready");
+  await started.promise;
+  for (const id of [queued, paused, running]) {
+    manager.cancelJob(id);
+    assert.ok(!snapshots.at(-1).includes(id));
+  }
+  const afterCancel = snapshots.length;
+  await done.promise;
+  assert.ok(snapshots.slice(afterCancel).every((ids) =>
+    !ids.some((id) => [queued, paused, running].includes(id)),
+  ));
+  assert.deepEqual(completed, ["ready"]);
+  assert.deepEqual(manager.listJobs().map((j) => j.status), ["error", "completed"]);
+  manager.cancelJob(failed);
+  manager.removeFinishedJob(ready);
+  assert.deepEqual(snapshots.at(-1), []);
+  assert.deepEqual(manager.listJobs(), []);
+  assert.deepEqual(fs.readdirSync(dir), ["ready.bin"]);
+});
+
+test("cancelling during model inspection suppresses late completion without deleting completed files", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vs-cancel-final-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "weights.pth");
+  fs.writeFileSync(file, "ready");
+  const inspecting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const events = [];
+  const manager = createDownloadManager({
+    onUpdate(jobs) { events.push(jobs.map((j) => j.status)); },
+    async onComplete(_job, _files, signal) {
+      inspecting.resolve(signal);
+      await release.promise;
+    },
+  });
+  const { id } = manager.enqueueJob({
+    targetDir: dir,
+    files: [{ url: "https://example.invalid/weights.pth", relPath: "weights.pth" }],
+  });
+  const signal = await inspecting.promise;
+  manager.cancelJob(id);
+  const count = events.length;
+  release.resolve();
+  await new Promise(setImmediate);
+  assert.equal(signal.aborted, true);
+  assert.equal(events.length, count);
+  assert.deepEqual(events.at(-1), []);
+  assert.equal(fs.readFileSync(file, "utf8"), "ready");
+});
+
 function crc32(buf) {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {

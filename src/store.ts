@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { marked, spoken } from "./cues";
+import {
+  likelyChineseForJapanese,
+  normalizeReferenceLanguage,
+} from "./voice-language";
 export const bridge = (window as any).studio,
   call = (op: string, a?: any) => bridge.call(op, a);
 export const uid = () => crypto.randomUUID(),
@@ -182,6 +186,7 @@ export const s: any = {
     fmt: "wav",
     autoAsr: true,
     downloadDir: "",
+    audioDownloadDir: "",
     hfMirror: true,
     hfMirrorUrl: "https://hf-mirror.com",
     downloadProxy: "",
@@ -223,6 +228,7 @@ export const u: any = {
   stage: "idle",
   downloads: [],
   presets: [],
+  audioModels: {},
   defaultDownloadDir: "",
 };
 let version = 0,
@@ -338,6 +344,69 @@ export function set(obj, key, val) {
     return;
   }
   update();
+}
+
+export function saveDatasetProject() {
+  if (!s.train.exp.trim()) {
+    toast("请填写当前实验名称");
+    return false;
+  }
+  s.projects = [
+    clone({ train: s.train, rows: s.rows }),
+    ...s.projects.filter((p) => p.train.exp !== s.train.exp),
+  ];
+  update("projects", "core", "rows");
+  return true;
+}
+
+function resetDatasetSelection() {
+  Object.assign(u, {
+    cursor: 0,
+    checks: [],
+    query: "",
+    filter: "",
+    limit: 80,
+    selectedRunId: "",
+    loss: [],
+  });
+  // 校对标注和数据集制作共用当前实验的标注。
+  delete u.recentPages[7];
+  delete u.recentPages[8];
+}
+
+function loadDatasetProject(project, exp = "") {
+  s.train = clone({ ...training, exp, ...project?.train });
+  s.rows = clone(project?.rows || []);
+}
+
+export function switchDatasetProject(project?) {
+  if (u.busy) return toast("请等待当前任务结束");
+  if ((s.train.exp.trim() || s.rows.length) && !saveDatasetProject()) return;
+  loadDatasetProject(project, "实验-" + Date.now().toString().slice(-6));
+  resetDatasetSelection();
+  modal("");
+  update("core", "rows");
+}
+
+export async function deleteDatasetProject(name: string) {
+  const current = s.train.exp === name;
+  if (current && u.busy) throw Error("请等待当前任务结束再删除当前实验");
+  const previous = { projects: s.projects, train: s.train, rows: s.rows };
+  // The working dataset may have an older saved copy under the same name.
+  s.projects = s.projects.filter((p) => p.train.exp !== name);
+  if (current) {
+    loadDatasetProject(s.projects[0]);
+    update("projects", "core", "rows");
+  } else update("projects");
+  try {
+    await save();
+  } catch (e) {
+    Object.assign(s, previous);
+    update("projects", "core", "rows");
+    throw e;
+  }
+  if (current) resetDatasetSelection();
+  view();
 }
 
 export function saveVoiceoverProject(customName?: string) {
@@ -975,6 +1044,10 @@ export async function generate(text = s.draft, o = s.tts, row = null) {
     toast("请先连接推理服务");
     return;
   }
+  if (o.lang === "日文" && likelyChineseForJapanese(text)) {
+    toast("文案含有简体中文用字，当前配音语言为日文。请将配音语言改为中文后再生成");
+    return;
+  }
   const params = clone(o);
   if (params.freeze && text.length > 260) {
     toast("长文分段时不能冻结语义，请关闭复用上次语义");
@@ -1058,29 +1131,114 @@ export function formatBytes(bytes = 0) {
   return n + " B";
 }
 
+function asrModelKey() {
+  return s.asr.asr === "Faster Whisper" ? s.asr.size : s.asr.asr;
+}
+
+function normalizeAsrPrecision() {
+  const a = s.asr;
+  if (
+    a.asr === "Faster Whisper" &&
+    a.device === "cpu" &&
+    a.precision === "float16"
+  )
+    a.precision = "float32";
+}
+
+export function selectAsrDevice(device: string) {
+  s.asr.device = device;
+  normalizeAsrPrecision();
+  update("core");
+}
+
+export function selectAsrEngine(engine: string, size = s.asr.size) {
+  const a = s.asr;
+  if (a.asr !== engine) a.language = engine === "达摩" ? "zh" : "auto";
+  a.asr = engine;
+  if (engine === "Faster Whisper") a.size = size;
+  normalizeAsrPrecision();
+  a.asrDir = a[asrModelKey()] || "";
+  update("core");
+}
+
+export function audioModelSelected(toolKey: string, dir: string) {
+  if (!dir || u.audioModels[toolKey] !== dir) return false;
+  return toolKey === "FRCRN"
+    ? s.media.mode === "FRCRN" && s.opt.frcrnDir === dir
+    : asrModelKey() === toolKey && s.asr.asrDir === dir;
+}
+
+function bindAudioModel(toolKey: string, targetDir: string) {
+  if (toolKey === "FRCRN") {
+    s.opt.frcrnDir = targetDir;
+    // The denoiser expects the parent. Keep the separator in drive roots (D:\).
+    s.media.audioRoot = targetDir.replace(/[^\\/]+$/, "");
+    delete s.asr.FRCRN;
+    return;
+  }
+  s.asr[toolKey] = targetDir;
+  if (asrModelKey() === toolKey) s.asr.asrDir = targetDir;
+  if (toolKey === "large-v3-turbo")
+    u.diagnostics = { ...u.diagnostics, alignmentDir: targetDir };
+}
+
+function markAudioModelUnavailable(key: string, dir: string) {
+  if (u.audioModels[key] !== dir) return;
+  delete u.audioModels[key];
+  if (key === "FRCRN" || s.asr[key] !== dir) return;
+  // Leave manually selected alternatives alone when a download disappears.
+  delete s.asr[key];
+  if (asrModelKey() === key && s.asr.asrDir === dir) s.asr.asrDir = "";
+  if (key === "large-v3-turbo" && u.diagnostics?.alignmentDir === dir)
+    u.diagnostics.alignmentDir = "";
+}
+
+function bindAudioModels(models: Record<string, string>) {
+  for (const key of Object.keys(u.audioModels)) {
+    if (!models[key]) markAudioModelUnavailable(key, u.audioModels[key]);
+  }
+  u.audioModels = models;
+  for (const [key, path] of Object.entries(models)) bindAudioModel(key, path);
+}
+
+export async function refreshAudioModels() {
+  bindAudioModels(await call("audioModels"));
+  update("core");
+}
+
+export async function selectAudioModel(toolKey: string, dir: string) {
+  const preset = u.presets.find((p) => p.toolKey === toolKey);
+  if (!preset || !dir) throw Error("请先获取增强音频模型");
+  try {
+    await call("checkAudioModel", { toolKey, dir });
+  } catch (e) {
+    markAudioModelUnavailable(toolKey, dir);
+    update("core");
+    throw e;
+  }
+  u.audioModels[toolKey] = dir;
+  bindAudioModel(toolKey, dir);
+  if (toolKey === "FRCRN") set(s.media, "mode", "FRCRN");
+  else if (toolKey === "large-v3-turbo")
+    selectAsrEngine("Faster Whisper", toolKey);
+  else selectAsrEngine(toolKey);
+  await save();
+  u.err = "";
+  const tool = toolKey === "FRCRN" ? "音频处理" : "语音识别";
+  toast(`已选用 ${preset.title}，可前往「${tool}」使用`);
+}
+
 export function applyDownloadCompletion(summary: any) {
   if (!summary) return;
   if (summary.kind === "audioTool" && summary.toolKey && summary.targetDir) {
     const { toolKey, targetDir, title } = summary;
-    u.audioModels = { ...(u.audioModels || {}), [toolKey]: targetDir };
-    if (toolKey === "FRCRN") {
-      s.opt.frcrnDir = targetDir;
-      const parent = targetDir.replace(/[\\/][^\\/]+$/, "");
-      if (parent) s.media.audioRoot = parent;
-    } else {
-      s.asr[toolKey] = targetDir;
-      if (
-        s.asr.asr === toolKey ||
-        (s.asr.asr === "Faster Whisper" && s.asr.size === toolKey)
-      ) {
-        s.asr.asrDir = targetDir;
-      }
-      if (toolKey === "large-v3-turbo") {
-        u.diagnostics = { ...(u.diagnostics || {}), alignmentDir: targetDir };
-      }
-    }
+    u.audioModels[toolKey] = targetDir;
+    bindAudioModel(toolKey, targetDir);
     update("core");
-    toast(`${title || toolKey} 下载完成，已自动绑定路径生效`);
+    const usage = audioModelSelected(toolKey, targetDir)
+      ? "已选用"
+      : "可在模型管理中选用";
+    toast(`${title || toolKey} 下载完成，${usage}`);
     return;
   }
 
@@ -1103,24 +1261,59 @@ export function applyDownloadCompletion(summary: any) {
   }
 }
 
-export async function refreshDownloadDisk(dir?: string) {
-  const target = dir || u.dlDir || s.opt.downloadDir || u.defaultDownloadDir;
-  if (!target) return;
-  try {
-    u.dlDisk = await call("downloadDisk", target);
-    view();
-  } catch {}
+export function audioDownloadDir() {
+  return s.opt.audioDownloadDir || s.opt.downloadDir || u.defaultDownloadDir;
 }
 
-export async function inspectDownloadUrl(overrideUrl?: string) {
-  const rawUrl = (overrideUrl ?? u.dlUrl ?? "").trim();
+export function audioPreset(input: string) {
+  return u.presets.find((p) => [p.id, p.repo, p.url].includes(input.trim()));
+}
+
+function downloadDirFor(input: string) {
+  return audioPreset(input)
+    ? audioDownloadDir()
+    : s.opt.downloadDir || u.defaultDownloadDir;
+}
+
+export async function chooseDownloadDir(forDialog = false) {
+  const picked = await pick(
+    "folder",
+    forDialog ? u.dlDir : audioDownloadDir(),
+    s.opt.downloadDir || u.defaultDownloadDir,
+  );
+  if (!picked) return;
+  const disk = await call("downloadDisk", picked);
+  if (forDialog) {
+    u.dlDir = disk.dir;
+    u.dlPicked = true;
+    u.dlDisk = disk;
+    view();
+  } else {
+    set(s.opt, "audioDownloadDir", disk.dir);
+  }
+}
+
+let manifestRequest = 0;
+export function editDownloadUrl(input: string) {
+  manifestRequest++;
+  u.dlUrl = input;
+  u.dlError = "";
+  u.dlManifest = null;
+  u.dlInspecting = false;
+  if (!u.dlPicked) u.dlDir = downloadDirFor(input);
+  view();
+}
+
+export async function inspectDownloadUrl() {
+  const rawUrl = u.dlUrl.trim();
   if (!rawUrl || u.dlInspecting) return;
+  const request = ++manifestRequest;
   u.dlInspecting = true;
   u.dlError = "";
   u.dlManifest = null;
   view();
   try {
-    const targetDir = u.dlDir || s.opt.downloadDir || u.defaultDownloadDir;
+    const targetDir = u.dlDir;
     const manifest = await call("downloadInspect", {
       url: rawUrl,
       targetDir,
@@ -1129,34 +1322,82 @@ export async function inspectDownloadUrl(overrideUrl?: string) {
       proxy: s.opt.downloadProxy || "",
       token: u.dlToken || "",
     });
+    if (request !== manifestRequest) return;
     u.dlManifest = manifest;
-    if (manifest.disk) u.dlDisk = { dir: targetDir, ...manifest.disk };
+    if (manifest.disk && u.dlDir === targetDir)
+      u.dlDisk = { dir: targetDir, ...manifest.disk };
   } catch (e: any) {
+    if (request !== manifestRequest) return;
     u.dlError = String(e?.message || e).replace(
       /^Error invoking remote method 'studio': (Error: )?/,
       "",
     );
   } finally {
-    u.dlInspecting = false;
-    view();
+    if (request === manifestRequest) {
+      u.dlInspecting = false;
+      view();
+    }
   }
 }
 
 export function openModelDownloader(presetUrlOrId = "") {
-  const dir = s.opt.downloadDir || u.defaultDownloadDir || "";
-  if (s.page !== 10) s.page = 10;
+  manifestRequest++;
+  const dir = downloadDirFor(presetUrlOrId);
+  if (s.page !== 10) page(10);
   modal("下载模型", {
     dlUrl: presetUrlOrId,
     dlDir: dir,
+    dlPicked: false,
+    dlDisk: null,
     dlRememberDir: true,
     dlManifest: null,
     dlError: "",
     dlInspecting: false,
   });
-  void refreshDownloadDisk(dir);
-  if (presetUrlOrId) {
-    void inspectDownloadUrl(presetUrlOrId);
+  if (presetUrlOrId) void inspectDownloadUrl();
+  else if (dir)
+    call("downloadDisk", dir)
+      .then((disk) => {
+        if (dir === u.dlDir) {
+          u.dlDisk = disk;
+          view();
+        }
+      })
+      .catch(error);
+}
+
+export async function startModelDownload() {
+  const { dlManifest: manifest, dlDir: targetDir, dlRememberDir, dlPicked } = u;
+  const job = await call("downloadStart", {
+    title: manifest.title,
+    targetDir,
+    subfolderName: manifest.subfolderName || "",
+    files: manifest.files.filter((f) => f.selected),
+    presetId: manifest.presetId || "",
+    toolKey: manifest.toolKey || "",
+    autoUnpack: true,
+    token: u.dlToken || "",
+    proxy: s.opt.downloadProxy || "",
+  });
+  // Only commit a chosen destination after the host accepts the job.
+  if (dlRememberDir && dlPicked) {
+    set(s.opt, manifest.presetId ? "audioDownloadDir" : "downloadDir", targetDir);
   }
+  modal("");
+  toast("已加入下载队列 · " + job.targetDir);
+}
+
+export async function dismissDownload(job) {
+  const completed = job.status === "completed";
+  const remaining = await call("downloadControl", {
+    action: completed ? "remove" : "cancel",
+    id: job.id,
+  });
+  if (remaining.some((item) => item.id === job.id))
+    throw Error("下载记录移除失败，请重试");
+  // Preserve progress and new jobs that arrived while the request was in flight.
+  u.downloads = u.downloads.filter((item) => item.id !== job.id);
+  toast(completed ? "已移除下载记录" : "已取消下载并移除记录");
 }
 
 export async function importLocalCharacterPack(zipPath?: string) {
@@ -1234,6 +1475,19 @@ export async function init() {
   const defaults = s.opt;
   const lexDefaults = s.lexiconOpt;
   Object.assign(s, b.s);
+  let voiceLanguageChanged = false;
+  for (const voice of s.voices || []) {
+    const corrected = normalizeReferenceLanguage(
+      voice.text || "",
+      voice.lang || "",
+      voice.langManual,
+    );
+    if (corrected && corrected !== voice.lang) {
+      voice.lang = corrected;
+      voiceLanguageChanged = true;
+    }
+  }
+  if (voiceLanguageChanged) update("voices");
   s.opt = { ...defaults, ...s.opt };
   // Older output controls stored the directory under the missing key "undefined".
   for (const o of [s.media, s.slice]) {
@@ -1252,17 +1506,16 @@ export async function init() {
   u.localApiToken = b.localApiToken || "";
   u.diagnostics = b.diagnostics || {};
   u.uvr = b.uvr;
-  u.audioModels = b.audioModels;
   u.presets = b.presets || [];
   u.downloads = b.downloads || [];
   u.defaultDownloadDir = b.defaultDownloadDir || "";
   if (!s.opt.downloadDir && b.defaultDownloadDir) {
     s.opt.downloadDir = b.defaultDownloadDir;
   }
-  for (let [k, v] of Object.entries(b.audioModels)) s.asr[k] ??= v;
+  bindAudioModels(b.audioModels || {});
+  normalizeAsrPrecision();
   if (s.asr.asr !== "达摩" && !s.asr.asrDir)
-    s.asr.asrDir =
-      s.asr[s.asr.asr === "Faster Whisper" ? s.asr.size : s.asr.asr];
+    s.asr.asrDir = s.asr[asrModelKey()];
   u.limit = 80;
   for (let r of s.queue) if (r.status === "合成中") r.status = "等待";
   syncSliceBaseline();

@@ -47,6 +47,7 @@ import {
   view,
   update,
   set,
+  page,
   modal,
   task,
   sec,
@@ -55,14 +56,15 @@ import {
   uid,
   title,
   versions,
-  training,
+  saveDatasetProject,
+  switchDatasetProject,
+  deleteDatasetProject,
   langs,
   changeVersion,
   service,
   refresh,
   toast,
   save,
-  page,
   initial,
   extraWeights,
   chooseVoice,
@@ -74,9 +76,17 @@ import {
   exportVoiceoverProject,
   importVoiceoverProject,
   formatBytes,
+  audioDownloadDir,
+  audioPreset,
+  audioModelSelected,
+  selectAudioModel,
+  refreshAudioModels,
+  chooseDownloadDir,
+  editDownloadUrl,
   openModelDownloader,
   inspectDownloadUrl,
-  refreshDownloadDisk,
+  startModelDownload,
+  dismissDownload,
   importLocalCharacterPack,
   createVoiceFromCharacterPack,
   error,
@@ -101,23 +111,77 @@ import {
 const sys = ["外观", "推理", "服务", "文件", "系统", "关于"],
   icons = [Palette, Cpu, Server, FolderOpen, Monitor, Info];
 const path = (k) => u.service.data + "\\" + k;
-function snapshot() {
-  return { train: clone(s.train), rows: clone(s.rows) };
+async function confirmDatasetDeletion(name: string, count: number) {
+  const accepted = await confirmAction(
+    {
+      title: "删除实验",
+      icon: <Trash2 />,
+      subject: name.trim() || "未命名实验",
+      meta: (name === s.train.exp ? "当前实验 · " : "") + count + " 条标注",
+      note: "将删除实验、标注和实验设置，无法撤销。原始音频、训练目录、模型权重和训练记录都会保留。",
+      action: "删除实验",
+      danger: true,
+    },
+    "数据集管理",
+  );
+  if (accepted) {
+    try {
+      await deleteDatasetProject(name);
+      toast("已删除实验");
+    } catch (e) {
+      error(e);
+    }
+  }
+  if (!u.modal) modal("数据集管理");
 }
-function saveProject() {
-  let p = snapshot();
-  if (!p.train.exp.trim()) return;
-  s.projects = [p, ...s.projects.filter((x) => x.train.exp !== p.train.exp)];
-  update();
+
+function AudioDownloadLocation() {
+  const dir = audioDownloadDir();
+  return (
+    <div className="field audioDownloadLocation">
+      <div className="flex">
+        <span>增强模型下载目录</span>
+        <small className="modelPath" title={dir}>
+          {dir}
+        </small>
+      </div>
+      <button className="outline" onClick={() => chooseDownloadDir()}>
+        <FolderInput size={15} />
+        更改目录
+      </button>
+      <Icon
+        i={FolderOpen}
+        label="打开增强模型下载目录"
+        on={() => call("open", dir)}
+      />
+      {s.opt.audioDownloadDir && (
+        <Icon
+          i={RotateCcw}
+          label="恢复跟随模型下载目录"
+          on={() => set(s.opt, "audioDownloadDir", "")}
+        />
+      )}
+    </div>
+  );
 }
+
 export function ExtraDialogs() {
   if (u.modal === "下载模型") {
     const manifest = u.dlManifest;
+    const preset = audioPreset(u.dlUrl);
+    const subfolder = manifest?.subfolderName || preset?.id;
+    const destination = subfolder
+      ? u.dlDir.replace(/[\\/]+$/, "") + "\\" + subfolder
+      : u.dlDir;
     const files: any[] = manifest?.files || [];
     const selectedBytes = files
       .filter((f) => f.selected)
       .reduce((acc, f) => acc + (Number(f.size) || 0), 0);
-    const freeBytes = Number(u.dlDisk?.freeBytes || 0);
+    const missingModel = preset && manifest &&
+      [preset.marker, ...preset.supportFiles].find(
+        (name) => !files.some((f) => f.selected && f.relPath === name),
+      );
+    const freeBytes = u.dlDisk?.dir === u.dlDir ? Number(u.dlDisk.freeBytes) : 0;
     const hasZip = files.some(
       (f) => f.selected && String(f.relPath || "").toLowerCase().endsWith(".zip"),
     );
@@ -133,10 +197,7 @@ export function ExtraDialogs() {
             className="flex"
             placeholder="粘贴 Hugging Face、ModelScope、GitHub Release 或 HTTPS 直链…"
             value={u.dlUrl || ""}
-            onChange={(e) => {
-              u.dlUrl = e.target.value;
-              view();
-            }}
+            onChange={(e) => editDownloadUrl(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -156,33 +217,22 @@ export function ExtraDialogs() {
         <Box>
           <button
             className="field dir"
-            title={u.dlDir}
-            onClick={async () => {
-              const picked = await pick("folder");
-              if (!picked) return;
-              u.dlDir = picked;
-              if (u.dlRememberDir !== false) {
-                set(s.opt, "downloadDir", picked);
-              }
-              await refreshDownloadDisk(picked);
-            }}
+            title={destination}
+            onClick={() => chooseDownloadDir(true)}
           >
-            <span>下载位置</span>
-            <small>
-              {u.dlDir || "选择文件夹"}
-              {freeBytes > 0 ? ` · 可用 ${formatBytes(freeBytes)}` : ""}
-            </small>
+            <span>更改下载位置</span>
+            {freeBytes > 0 && <small>可用 {formatBytes(freeBytes)}</small>}
             <FolderOpen size={15} />
           </button>
+          <small className="modelPath">将保存到 {destination}</small>
           <Field
-            name="记住为默认模型下载目录"
+            name={preset ? "记住为增强模型下载目录" : "记住为默认模型下载目录"}
             type="check"
             o={u}
             k="dlRememberDir"
             on={(val: boolean) => {
               u.dlRememberDir = val;
-              if (val && u.dlDir) set(s.opt, "downloadDir", u.dlDir);
-              else view();
+              view();
             }}
           />
           <Field
@@ -254,6 +304,9 @@ export function ExtraDialogs() {
                 </div>
               ))}
             </div>
+            {missingModel && (
+              <p className="error">请勾选必需文件 {missingModel} 后再下载。</p>
+            )}
             {lowSpace && (
               <p className="error">
                 目标磁盘可用空间不足（需预留约 {formatBytes(neededBytes)}，当前剩余{" "}
@@ -267,33 +320,11 @@ export function ExtraDialogs() {
             className="primary"
             disabled={
               !manifest ||
+              !!missingModel ||
               !files.some((f) => f.selected) ||
               lowSpace
             }
-            onClick={async () => {
-              try {
-                if (u.dlRememberDir !== false && u.dlDir) {
-                  s.opt.downloadDir = u.dlDir;
-                  update("core");
-                }
-                await call("downloadStart", {
-                  title: manifest.title,
-                  targetDir: u.dlDir,
-                  subfolderName: manifest.subfolderName || "",
-                  files: files.filter((f) => f.selected),
-                  presetId: manifest.presetId || "",
-                  toolKey: manifest.toolKey || "",
-                  autoUnpack: true,
-                  token: u.dlToken || "",
-                  proxy: s.opt.downloadProxy || "",
-                });
-                modal("");
-                if (s.page !== 10) page(10);
-                toast(`已加入后台下载队列：${manifest.title}`);
-              } catch (e) {
-                error(e);
-              }
-            }}
+            onClick={() => startModelDownload().catch(error)}
           >
             <Download />
             开始后台下载
@@ -747,14 +778,24 @@ export function ExtraDialogs() {
       </>
     );
   }
-  if (u.modal === "数据集管理")
+  if (u.modal === "数据集管理") {
+    const name = s.train.exp.trim();
+    const needsName = !name && s.rows.length > 0;
+    const canSwitch = !u.busy && !needsName;
     return (
       <>
-        <Field o={s.train} k="exp" name="当前实验" />
+        <Field
+          o={s.train}
+          k="exp"
+          name="当前实验"
+          placeholder="请填写实验名称"
+          disabled={!!u.busy}
+        />
         <Row>
           <button
+            disabled={!name || !!u.busy}
             onClick={() => {
-              saveProject();
+              if (!saveDatasetProject()) return;
               toast("已保存");
               modal("");
             }}
@@ -762,38 +803,48 @@ export function ExtraDialogs() {
             <Save />
             保存项目
           </button>
-          <button
-            onClick={() => {
-              saveProject();
-              s.train = clone(training);
-              s.train.exp = "实验-" + Date.now().toString().slice(-6);
-              s.rows = [];
-              u.cursor = 0;
-              modal("");
-              update();
-            }}
-          >
+          <button disabled={!canSwitch} onClick={() => switchDatasetProject()}>
             <Plus />
             新建实验
           </button>
-        </Row>
-        {s.projects.map((x) => (
           <button
-            className="field"
-            key={x.train.exp}
-            onClick={() => {
-              saveProject();
-              Object.assign(s, clone(x));
-              u.cursor = 0;
-              modal("");
-              update();
-            }}
+            aria-label={"删除实验 " + (name || "未命名实验")}
+            disabled={!!u.busy || (!name && !s.rows.length)}
+            onClick={() => confirmDatasetDeletion(s.train.exp, s.rows.length)}
           >
-            {x.train.exp} · {x.rows.length} 条<ChevronRight />
+            <Trash2 />
+            删除当前实验
           </button>
-        ))}
+        </Row>
+        {u.busy ? (
+          <small>任务结束后可切换或删除当前实验。</small>
+        ) : needsName ? (
+          <small>请先为当前标注填写实验名称，再新建或切换实验。</small>
+        ) : null}
+        <div className="scroll" style={{ maxHeight: "42vh" }}>
+          {s.projects
+            .filter((p) => p.train.exp !== s.train.exp)
+            .map((p) => (
+              <div className="line" key={p.train.exp}>
+                <button
+                  className="flex"
+                  disabled={!canSwitch}
+                  onClick={() => switchDatasetProject(p)}
+                >
+                  <b className="flex">{p.train.exp}</b>
+                  {p.rows.length} 条<ChevronRight />
+                </button>
+                <Icon
+                  i={Trash2}
+                  label={"删除实验 " + p.train.exp}
+                  on={() => confirmDatasetDeletion(p.train.exp, p.rows.length)}
+                />
+              </div>
+            ))}
+        </div>
       </>
     );
+  }
   if (u.modal === "导入权重") {
     const isZip = /\.zip$/i.test(u.importPath || "");
     return (
@@ -881,6 +932,35 @@ async function loadDownloadedWeightsNow(weights: any[]) {
   );
 }
 
+function AudioModelAction({ toolKey, dir, compact = false }) {
+  const preset = u.presets.find((p) => p.toolKey === toolKey);
+  if (!preset) return null;
+  const active = audioModelSelected(toolKey, dir);
+  const denoise = toolKey === "FRCRN";
+  const action = active ? (denoise ? "去降噪" : "去识别") : "选用";
+  const label = action + " " + preset.title;
+  return (
+    <>
+      {!compact && (
+        <small className={active ? "current" : ""}>
+          {active ? "已选用" : "已就绪"}
+        </small>
+      )}
+      <button
+        className="outline audioModelAction"
+        title={label}
+        aria-label={label}
+        onClick={() => {
+          if (active) page(denoise ? 4 : 6);
+          else selectAudioModel(toolKey, dir).catch(error);
+        }}
+      >
+        {action}
+      </button>
+    </>
+  );
+}
+
 export function Models() {
   const list = [...s.models, ...u.models].filter(
     (w) => !u.favOnly || s.stars.includes(w.path),
@@ -892,7 +972,11 @@ export function Models() {
       <Row>
         <div className="inline">
           <h2>本地模型</h2>
-          <Icon i={RefreshCw} label="刷新模型" on={refresh} />
+          <Icon
+            i={RefreshCw}
+            label="刷新模型"
+            on={() => Promise.all([refresh(), refreshAudioModels()]).catch(error)}
+          />
           <Icon
             i={Star}
             label="只看收藏"
@@ -951,9 +1035,10 @@ export function Models() {
                           : job.status === "queued"
                             ? "排队等待下载…"
                             : job.status === "completed"
-                              ? `下载完成 · 保存在 ${job.targetDir}`
+                              ? "下载完成"
                               : `失败：${job.error}`}
                     </small>
+                    <small className="modelPath">{job.targetDir}</small>
                   </div>
                   <div className="inline">
                     {job.status === "downloading" || job.status === "queued" ? (
@@ -972,6 +1057,13 @@ export function Models() {
                         on={() =>
                           call("downloadControl", { action: "resume", id: job.id })
                         }
+                      />
+                    )}
+                    {job.status === "completed" && job.summary?.kind === "audioTool" && (
+                      <AudioModelAction
+                        toolKey={job.summary.toolKey}
+                        dir={job.summary.targetDir}
+                        compact
                       />
                     )}
                     {job.status === "completed" &&
@@ -1010,13 +1102,7 @@ export function Models() {
                     <Icon
                       i={X}
                       label={job.status === "completed" ? "关闭记录" : "取消下载"}
-                      on={() =>
-                        call("downloadControl", {
-                          action:
-                            job.status === "completed" ? "remove" : "cancel",
-                          id: job.id,
-                        })
-                      }
+                      on={() => dismissDownload(job).catch(error)}
                     />
                   </div>
                 </Row>
@@ -1036,6 +1122,8 @@ export function Models() {
       )}
       {presets.length > 0 && (
         <Fold name="官方增强音频模型（离线识别 / 自然停顿对齐 / 降噪）">
+          <AudioDownloadLocation />
+          <small>每个模型使用独立子目录。更改目录后，已下载的模型仍在原位置。</small>
           {presets.map((pr) => {
             const installedDir = u.audioModels?.[pr.toolKey];
             return (
@@ -1045,10 +1133,13 @@ export function Models() {
                     {pr.title} <small style={{ display: "inline" }}>· {pr.approxSize}</small>
                   </b>
                   <small>{pr.desc}</small>
+                  {installedDir && (
+                    <small className="modelPath">{installedDir}</small>
+                  )}
                 </div>
                 {installedDir ? (
                   <div className="inline">
-                    <small className="current">已就绪</small>
+                    <AudioModelAction toolKey={pr.toolKey} dir={installedDir} />
                     <Icon
                       i={FolderOpen}
                       label="打开模型目录"
@@ -1117,6 +1208,23 @@ export function Models() {
     </div>
   );
 }
+function modelHint(w) {
+  if (w.kind === "GPT") {
+    if (w.version === "v1") return "仅匹配 V1";
+    if (w.origin === "预训练" && w.name === "s1v3.ckpt")
+      return "这是 V2 Pro 等多个版本共用的 GPT 权重，负责把文字转成语音的内容和节奏信息。选择 SoVITS 后会自动配对。";
+    return "非 V1 语义模型，需实测匹配";
+  }
+  const version = ["v1", "v2"].includes(w.version) ? w.version : "v3";
+  const gpt = u.models.find(
+    (m) => m.kind === "GPT" && m.origin === "预训练" && m.version === version,
+  );
+  return gpt
+    ? title(w.version) + " 默认搭配 " + gpt.name +
+        "。GPT 负责语音内容和节奏，SoVITS 结合参考音频生成声音。两项会同时显示为已加载。"
+    : title(w.version) + " · 自动匹配 GPT 权重";
+}
+
 export function ModelsSide() {
   const w = u.model || u.models[0];
   return (
@@ -1127,13 +1235,7 @@ export function ModelsSide() {
           <Box>
             <b>{w.name}</b>
             <p className="path">{w.path}</p>
-            <small>
-              {w.kind === "GPT"
-                ? w.version === "v1"
-                  ? "仅匹配 V1"
-                  : "非 V1 语义模型，需实测匹配"
-                : title(w.version) + " · 自动匹配 GPT 权重"}
-            </small>
+            <small>{modelHint(w)}</small>
             <button
               onClick={() => {
                 apply(w);
@@ -1246,6 +1348,7 @@ const configKeys = [
   "localApiPort",
   "groupBatchWeights",
   "downloadDir",
+  "audioDownloadDir",
   "hfMirror",
   "downloadProxy",
 ];
@@ -1552,6 +1655,7 @@ export function SettingsPage() {
                 fallbackPath={fallbackPath}
               />
             ))}
+            <AudioDownloadLocation />
             <Field
               name="默认格式"
               o={o}
@@ -1566,10 +1670,6 @@ export function SettingsPage() {
               <button onClick={() => call("open", path("Cache"))}>
                 <HardDrive aria-hidden="true" />
                 缓存
-              </button>
-              <button onClick={() => call("open", path("Models") + "\\Audio")}>
-                <Package aria-hidden="true" />
-                音频模型
               </button>
               <button
                 onClick={async () => {

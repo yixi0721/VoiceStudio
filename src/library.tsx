@@ -2,6 +2,11 @@ import React, { useState, useEffect } from "react";
 import { CueInput, CueTools } from "./Rhythm";
 import { buildExportSrt } from "./subtitles";
 import {
+  normalizeReferenceLanguage,
+  referenceAsr,
+  referenceLanguage,
+} from "./voice-language";
+import {
   Plus,
   LayoutGrid,
   List,
@@ -78,16 +83,24 @@ import {
   TakeBar,
 } from "./widgets";
 export function createVoice(v = null, path = "") {
+  const editing = v ? clone(v) : null;
+  if (editing)
+    editing.lang = normalizeReferenceLanguage(
+      editing.text,
+      editing.lang,
+      editing.langManual,
+    );
   modal(v ? "编辑音色" : "创建音色", {
     wizard: v ? 2 : 0,
     asrKey: "",
-    editing: v
-      ? clone(v)
+    voiceSelection: 0,
+    editing: editing
+      ? editing
       : {
           id: uid(),
           name: "",
           text: "",
-          lang: "中文",
+          lang: "",
           category: "",
           tags: "",
           memo: "",
@@ -104,6 +117,8 @@ export function createVoice(v = null, path = "") {
 async function selectFile(f, auto = true) {
   if (!f) return;
   const v = u.editing;
+  const selection = ++u.voiceSelection;
+  const current = () => u.editing === v && selection === u.voiceSelection;
   let info;
   try {
     info = await peaks(f);
@@ -112,10 +127,11 @@ async function selectFile(f, auto = true) {
     f = a.path;
     info = await peaks(f);
   }
-  if (v !== u.editing) return;
+  if (!current()) return;
   if (auto) {
     u.wizard = 1;
     v.text = "";
+    if (!v.langManual) v.lang = "";
     u.asrKey = "";
   }
   Object.assign(v, { path: f, duration: info.duration });
@@ -123,47 +139,55 @@ async function selectFile(f, auto = true) {
   u.start = 0;
   u.end = Math.min(10, info.duration);
   view();
+  if (u.voiceAsr) await u.voiceAsr;
   if (
     auto &&
+    current() &&
+    !v.text &&
+    !u.asrKey &&
     s.opt.autoAsr &&
-    info.duration >= 3 &&
-    info.duration <= 10 &&
+    u.end - u.start >= 3 &&
+    u.end - u.start <= 10 &&
     !u.busy
   )
-    transcribe();
+    await transcribe();
+}
+function referenceKey(v) {
+  // A detected language is a result, not a new transcription request.
+  return [v.path, u.start, u.end, v.langManual ? v.lang : ""].join("/");
 }
 async function transcribe() {
   const v = u.editing;
-  const key = [v.path, u.start, u.end, v.lang].join("/"),
+  const key = referenceKey(v),
+    selection = u.voiceSelection,
     original = v.text;
   u.asrKey = key;
   u.err = "";
-  let asr = { ...s.asr };
-  if (
-    asr.asr === "达摩" &&
-    !["中文", "粤语"].includes(v.lang) &&
-    asr.SenseVoice
-  ) {
-    asr.asr = "SenseVoice";
-    asr.asrDir = asr.SenseVoice;
-    asr.language = "auto";
-  } else if (asr.asr === "达摩") {
-    asr.language = v.lang === "粤语" ? "yue" : "zh";
-  }
-  await task(
+  const asr = referenceAsr(s.asr, v.langManual ? v.lang : "");
+  const pending = task(
     { ...asr, op: "asr", files: [v.path], start: u.start, end: u.end },
     "识别参考音频",
     (r) => {
       if (
         u.editing === v &&
-        key === [v.path, u.start, u.end, v.lang].join("/") &&
+        selection === u.voiceSelection &&
+        u.asrKey === key &&
+        key === referenceKey(v) &&
         original === v.text
       ) {
         v.text = r[0].text;
-        if (s.opt.autoAsr && u.wizard === 1) u.wizard = 2;
+        if (!v.langManual)
+          v.lang = referenceLanguage(v.text, r[0].language) || v.lang;
+        if (s.opt.autoAsr && u.wizard === 1 && v.duration <= 10) u.wizard = 2;
       }
     },
   );
+  u.voiceAsr = pending;
+  try {
+    await pending;
+  } finally {
+    if (u.voiceAsr === pending) u.voiceAsr = null;
+  }
 }
 async function record() {
   if (u.rec) {
@@ -199,6 +223,7 @@ async function record() {
 }
 async function voiceSave() {
   const v = u.editing;
+  v.lang = normalizeReferenceLanguage(v.text, v.lang, v.langManual) || "中文";
   let a = await task(
     {
       op: "reference",
@@ -300,7 +325,7 @@ export function VoiceDialog() {
       list={[["", "不绑定"], ...versions.map((x) => [x, title(x)])]}
     />
   );
-  const key = [v.path, u.start, u.end, v.lang].join("/");
+  const key = referenceKey(v);
   function step(n) {
     if (n < 0 || n > 3) return;
     if (
@@ -365,7 +390,7 @@ export function VoiceDialog() {
                 试听选段
               </button>
               <small>
-                {v.lang} · {len.toFixed(2)} 秒
+                {v.lang || "中文"} · {len.toFixed(2)} 秒
               </small>
             </Row>
           </>
@@ -460,7 +485,20 @@ export function VoiceDialog() {
             </Row>
           </>
         )}
-        {stage < 3 && <Field name="参考语言" list={langs} o={v} k="lang" />}
+        {stage < 3 && (
+          <Field
+            name="参考语言"
+            list={[["", "自动判断"], ...langs]}
+            o={v}
+            k="lang"
+            on={(language) => {
+              v.langManual = !!language;
+              v.lang = language || referenceLanguage(v.text);
+              u.asrKey = "";
+              view();
+            }}
+          />
+        )}
         {stage === 2 && (
           <>
             <Row>
@@ -473,7 +511,12 @@ export function VoiceDialog() {
             <textarea
               rows={3}
               value={v.text}
-              onChange={(e) => set(v, "text", e.target.value)}
+              onChange={(e) => {
+                v.text = e.target.value;
+                if (!v.langManual) v.lang = referenceLanguage(v.text) || v.lang;
+                u.asrKey = "";
+                view();
+              }}
               placeholder="请核对录音中实际说出的内容"
             />
             {!v.text.trim() && (
@@ -529,15 +572,16 @@ export function VoiceDialog() {
                       v.emotions = [...(v.emotions || []), slot];
                       view();
                       if (s.opt.autoAsr && !u.busy) {
-                        let asr = { ...s.asr };
-                        if (asr.asr === "达摩") {
-                          asr.language = v.lang === "粤语" ? "yue" : "zh";
-                        }
+                        const asr = referenceAsr(s.asr, v.langManual ? v.lang : "");
                         await task(
                           { ...asr, op: "asr", files: [f] },
                           "识别情绪参考",
                           (r) => {
-                            if (r?.[0]?.text) slot.text = r[0].text;
+                            if (!r?.[0]?.text || slot.text || !v.emotions.includes(slot))
+                              return;
+                            slot.text = r[0].text;
+                            if (!v.langManual)
+                              slot.lang = referenceLanguage(slot.text, r[0].language) || slot.lang;
                           },
                         );
                       }

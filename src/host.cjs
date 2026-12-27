@@ -1291,8 +1291,21 @@ function readWavDurationFast(filePath) {
   return 0;
 }
 
+function missingAudioModelFile(targetDir, preset) {
+  return [preset.marker, ...preset.supportFiles].find((file) => {
+    const stat = fs.statSync(p.join(targetDir, file), { throwIfNoEntry: false });
+    return !stat?.isFile() || stat.size === 0;
+  });
+}
+
 function detectAudioToolFromDir(targetDir, explicitToolKey = "") {
-  if (explicitToolKey) return { toolKey: explicitToolKey, dir: targetDir };
+  if (explicitToolKey) {
+    const preset = PRESET_AUDIO_MODELS.find((item) => item.toolKey === explicitToolKey);
+    assert(preset, "未知的增强音频模型");
+    const missing = missingAudioModelFile(targetDir, preset);
+    assert(!missing, "缺少模型文件 " + missing + "，请重新获取");
+    return { toolKey: explicitToolKey, dir: targetDir };
+  }
   const lowerDir = p.basename(targetDir).toLowerCase();
   if (
     fs.existsSync(p.join(targetDir, "pytorch_model.bin")) &&
@@ -1364,23 +1377,27 @@ async function inspectWeightSafe(filePath, fallbackVersion = "v2") {
   };
 }
 
-async function finalizeDownloadedPackage(jobMeta, producedFiles) {
-  storage.recordDownloadedFiles(producedFiles, jobMeta.id || "");
+async function finalizeDownloadedPackage(jobMeta, producedFiles, signal) {
+  function publish(summary) {
+    // Weight and reference inspection can finish after the user cancels.
+    signal?.throwIfAborted();
+    storage.recordDownloadedFiles(producedFiles, jobMeta.id || "");
+    send({ downloadCompleted: { jobId: jobMeta.id, ...summary } });
+    return summary;
+  }
   const detectedTool = detectAudioToolFromDir(
     jobMeta.targetDir,
     jobMeta.toolKey || "",
   );
   if (detectedTool) {
-    const summary = {
+    return publish({
       kind: "audioTool",
       title: jobMeta.title,
       toolKey: detectedTool.toolKey,
       targetDir: detectedTool.dir,
       weights: [],
       characterPack: null,
-    };
-    send({ downloadCompleted: { jobId: jobMeta.id, ...summary } });
-    return summary;
+    });
   }
 
   const pths = producedFiles.filter((f) => ext(f) === "pth" && fs.existsSync(f));
@@ -1390,6 +1407,7 @@ async function finalizeDownloadedPackage(jobMeta, producedFiles) {
   // 1. Inspect SoVITS (.pth) weights first so paired GPT (.ckpt) inherits authoritative version
   let pairedVersion = "";
   for (const pthFile of pths) {
+    signal?.throwIfAborted();
     const info = await inspectWeightSafe(pthFile, "v2");
     if (info) {
       weights.push(info);
@@ -1399,6 +1417,7 @@ async function finalizeDownloadedPackage(jobMeta, producedFiles) {
 
   // 2. Inspect GPT (.ckpt) weights, inheriting paired SoVITS version automatically
   for (const ckptFile of ckpts) {
+    signal?.throwIfAborted();
     const quick = quickClassifyWeight(ckptFile);
     const inherited = pairedVersion || quick?.guessedVersion || "v2";
     const info = await inspectWeightSafe(ckptFile, inherited);
@@ -1415,6 +1434,7 @@ async function finalizeDownloadedPackage(jobMeta, producedFiles) {
   );
   const refs = [];
   for (const af of audioCandidates) {
+    signal?.throwIfAborted();
     let dur = ext(af) === "wav" ? readWavDurationFast(af) : 0;
     if (!dur) {
       const engDir = engine();
@@ -1454,21 +1474,19 @@ async function finalizeDownloadedPackage(jobMeta, producedFiles) {
     }
   }
 
-  const summary = {
+  return publish({
     kind: "weights",
     title: jobMeta.title,
     targetDir: jobMeta.targetDir,
     weights,
     characterPack,
     audioTool: null,
-  };
-  send({ downloadCompleted: { jobId: jobMeta.id, ...summary } });
-  return summary;
+  });
 }
 
 const downloadManager = createDownloadManager({
   onUpdate: (jobs) => send({ downloads: jobs }),
-  onComplete: (job, files) => finalizeDownloadedPackage(job, files),
+  onComplete: finalizeDownloadedPackage,
 });
 
 function defaultDownloadDir() {
@@ -1476,33 +1494,55 @@ function defaultDownloadDir() {
   return opt.downloadDir || opt.models || p.join(data, "Models", "Downloads");
 }
 
-function bootstrap() {
-  let s = get("state", null);
-  if (!s) s = { voices: sample() };
+function downloadRoot(dir) {
+  const target = local(dir || defaultDownloadDir());
+  const cache = p.join(data, "Cache");
+  assert(
+    p.relative(cache, target) && !within(cache, target),
+    "下载目录不能选在临时缓存目录内",
+  );
+  return target;
+}
+
+function findAudioModels(s) {
   const audioModels = {};
-  for (const [key, name, file] of [
-    ["SenseVoice", "SenseVoiceSmall", "model.pt"],
-    ["Fun-ASR-Nano", "Fun-ASR-Nano-2512", "model.pt"],
-    ["large-v3-turbo", "faster-whisper-large-v3-turbo", "model.bin"],
-    ["FRCRN", "speech_frcrn_ans_cirm_16k", "pytorch_model.bin"],
-  ]) {
+  const downloadDir = defaultDownloadDir();
+  const downloadRoots = new Set([
+    s.opt?.audioDownloadDir,
+    downloadDir,
+    p.join(data, "Models", "Downloads"),
+  ]);
+  for (const preset of PRESET_AUDIO_MODELS) {
+    const { toolKey: key, id: name, marker: file } = preset;
     const candidates = [
-      s.asr?.[key],
       key === "FRCRN" && s.opt?.frcrnDir,
       key === "FRCRN" &&
         s.media?.audioRoot &&
-        p.join(s.media.audioRoot, "speech_frcrn_ans_cirm_16k"),
+        p.join(s.media.audioRoot, name),
+      s.asr?.[key],
       p.join(data, "Models", "Audio", name),
     ].filter(Boolean);
+    // Recover a completed download even if the UI closed before saving its binding.
+    for (const base of downloadRoots) {
+      if (!base || typeof base !== "string") continue;
+      const dir = p.join(base, name);
+      if (storage.isDownloadedFile(p.join(dir, file))) candidates.push(dir);
+    }
     for (const dir of candidates) {
       try {
-        if (fs.existsSync(p.join(dir, file))) {
+        if (!missingAudioModelFile(local(dir), preset)) {
           audioModels[key] = dir;
           break;
         }
       } catch {}
     }
   }
+  return audioModels;
+}
+
+function bootstrap() {
+  const s = get("state", null) || { voices: sample() };
+  const audioModels = findAudioModels(s);
   // Annotate previously downloaded models with downloadedByStudio flag
   if (Array.isArray(s.models)) {
     for (const m of s.models) {
@@ -1556,16 +1596,11 @@ const gpu = () =>
 async function command(op, a, win) {
   switch (op) {
     case "downloadDisk": {
-      const target = local(a || defaultDownloadDir());
+      const target = downloadRoot(a);
       return { dir: target, ...getDiskSpace(target) };
     }
     case "downloadInspect": {
-      const target = a?.targetDir ? local(a.targetDir) : defaultDownloadDir();
-      const cacheBase = p.join(data, "Cache");
-      assert(
-        target !== cacheBase && !within(cacheBase, target),
-        "下载目录不能选在临时缓存目录内",
-      );
+      const target = downloadRoot(a?.targetDir);
       return inspectManifest(a.url, {
         hfMirror: !!a.hfMirror,
         hfMirrorUrl: a.hfMirrorUrl || "",
@@ -1575,12 +1610,7 @@ async function command(op, a, win) {
       });
     }
     case "downloadStart": {
-      const target = a?.targetDir ? local(a.targetDir) : defaultDownloadDir();
-      const cacheBase = p.join(data, "Cache");
-      assert(
-        target !== cacheBase && !within(cacheBase, target),
-        "下载目录不能选在临时缓存目录内",
-      );
+      const target = downloadRoot(a?.targetDir);
       return downloadManager.enqueueJob({
         title: a.title,
         targetDir: target,
@@ -1698,6 +1728,13 @@ async function command(op, a, win) {
         d = p.join(data, "Covers", randomUUID() + "." + ext(f));
       fs.copyFileSync(f, d);
       return d;
+    }
+    case "audioModels":
+      return findAudioModels(get("coreState", {}) || {});
+    case "checkAudioModel": {
+      const dir = local(a.dir);
+      assert(a.toolKey, "请选择增强音频模型");
+      return detectAudioToolFromDir(dir, a.toolKey);
     }
     case "checkAsr": {
       const dir = local(a.dir);

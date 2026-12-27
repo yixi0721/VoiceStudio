@@ -61,6 +61,49 @@ test("the selected directory takes priority over detection and unrelated history
   assert.equal("defaultPath" in dialogs.at(-1), false);
 });
 
+test("output and model download controls reopen their own current folders", async (t) => {
+  const { storage, dialog, dialogs, dirs, command } = fixture(t);
+  const store = loadStore({
+    pick: (args) => command("pick", args),
+    saveSlice: storage.saveSlices,
+  });
+  const { s, u } = store;
+  const file = require.resolve("../src/widgets.tsx");
+  const { code } = transformSync(fs.readFileSync(file, "utf8"), {
+    loader: "tsx",
+    format: "cjs",
+    jsx: "automatic",
+  });
+  const mod = {};
+  compileFunction(code, ["module", "require"])(mod, (id) =>
+    id === "./store" ? store : id.startsWith(".") ? {} : require(id),
+  );
+  const { Dir } = mod.exports;
+  u.service = { data: "D:\\Audio\\VoiceStudio\\Data" };
+  u.ready = true;
+  const defaults = path.join(u.service.data, "Outputs");
+  const output = "D:\\导出";
+  s.opt.audioDownloadDir = "E:\\模型";
+  u.dlDir = "F:\\本次下载";
+  for (const dir of [defaults, output, s.opt.audioDownloadDir, u.dlDir])
+    dirs.add(dir);
+  dialog.selection = [output];
+  await Dir({ o: s.media }).props.onClick();
+  assert.equal(s.media.output, output);
+  assert.equal("undefined" in s.media, false);
+  await store.save();
+  assert.equal(storage.loadState().media.output, output);
+  dialog.selection = [];
+  await store.chooseDownloadDir();
+  await store.chooseDownloadDir(true);
+  await Dir({ o: s.media }).props.onClick();
+  assert.deepEqual(
+    dialogs.map((d) => d.defaultPath),
+    [defaults, s.opt.audioDownloadDir, u.dlDir, output],
+  );
+  assert.equal(s.media.output, output);
+});
+
 test("older output settings migrate without replacing explicit output folders", async (t) => {
   const { storage, command } = fixture(t);
   storage.put("state", {

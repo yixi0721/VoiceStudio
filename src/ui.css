@@ -11,6 +11,21 @@
 .downloadItem + .downloadItem {
   border-top: 1px solid var(--line);
 }
+.audioDownloadLocation {
+  padding-block: 9px;
+}
+.audioDownloadLocation .outline,
+.audioModelAction {
+  min-height: 30px;
+  font-size: calc(var(--size) - 1px);
+}
+.audioDownloadLocation small.modelPath,
+small.modelPath {
+  margin-block: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .dlMeter {
   appearance: none;
   width: 100%;

@@ -83,6 +83,8 @@ import {
   cancel,
   extraWeights,
   openModelDownloader,
+  selectAsrEngine,
+  selectAsrDevice,
 } from "./store";
 import {
   Icon,
@@ -401,6 +403,8 @@ async function process(n) {
   const src = s.inputs[n],
     files = src.map((x) => x.path);
   if (!files.length) return;
+  if (n === 4 && o.mode === "FRCRN" && !u.audioModels.FRCRN)
+    return toast("FRCRN 降噪模型不可用，请重新获取或选择其他处理方式");
   if (n === 6 && o.asr !== "达摩" && !o.asrDir)
     throw Error("尚未配置本地识别权重，请选择模型文件夹");
   if (n === 5 && o.points.length && files.length > 1) {
@@ -604,7 +608,11 @@ export function ToolSide() {
             k="mode"
             list={[
               ...u.uvr.map((x) => [x, names[x] || x]),
-              ...(u.audioModels?.FRCRN ? [["FRCRN", "FRCRN · 语音降噪"]] : []),
+              ...(u.audioModels?.FRCRN
+                ? [["FRCRN", "FRCRN · 语音降噪"]]
+                : o.mode === "FRCRN"
+                  ? [["FRCRN", "FRCRN · 模型缺失"]]
+                  : []),
               ["降噪", "频谱降噪"],
               "转码",
             ]}
@@ -703,12 +711,7 @@ export function ToolSide() {
           k="asr"
           name="引擎"
           list={asrs}
-          on={(v) => {
-            a.asr = v;
-            a.language = v === "达摩" ? "zh" : "auto";
-            a.asrDir = a[v === "Faster Whisper" ? a.size : v] || "";
-            update();
-          }}
+          on={selectAsrEngine}
         />
         <Field
           o={a}
@@ -740,17 +743,20 @@ export function ToolSide() {
                 : ["auto", "zh", "en", "ja", "ko", "yue"]
           }
         />
-        <Field o={a} k="device" name="设备" list={["cpu", "cuda"]} />
+        <Field
+          o={a}
+          k="device"
+          name="设备"
+          list={["cpu", "cuda"]}
+          on={selectAsrDevice}
+        />
         {a.asr === "Faster Whisper" && (
           <>
             <Field
               o={a}
               k="size"
               name="尺寸"
-              on={(v) => {
-                a.asrDir = a[v] || "";
-                set(a, "size", v);
-              }}
+              on={(v) => selectAsrEngine("Faster Whisper", v)}
               list={[
                 "medium",
                 "medium.en",
@@ -763,7 +769,11 @@ export function ToolSide() {
               name="精度"
               o={a}
               k="precision"
-              list={["float32", "float16", "int8"]}
+              list={
+                a.device === "cpu"
+                  ? ["float32", "int8"]
+                  : ["float32", "float16", "int8"]
+              }
             />
           </>
         )}
@@ -940,7 +950,7 @@ export function Dataset() {
           <button title="切换数据集" onClick={() => modal("数据集管理")}>
             <Folder size={25} />
             <div>
-              <strong>{s.train.exp}</strong>
+              <strong>{s.train.exp.trim() || "未命名实验"}</strong>
               <small>
                 {a.length} 个片段　·　{sec(total).padStart(5, "0")}
                 {issueCount ? `　·　${issueCount} 条体检提示` : ""}
@@ -1484,6 +1494,7 @@ export function DatasetSide() {
   );
 }
 async function runTrain(op) {
+  if (!s.train.exp.trim()) return toast("请先填写实验名称");
   let ticket;
   const missing = s.rows.filter((r) => !r.text?.trim()).length;
   const flagged = s.rows.filter((r) => r.bad).length;
@@ -1601,7 +1612,7 @@ export function Train() {
     <div className="pad stack trainingPage">
       <Row>
         <h2>
-          {s.train.exp} · {s.train.kind}
+          {s.train.exp.trim() || "未命名实验"} · {s.train.kind}
         </h2>
         <div className="inline">
           <button

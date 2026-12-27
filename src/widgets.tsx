@@ -450,8 +450,12 @@ type Confirmation = ConfirmOptions & {
 };
 
 // Only the rendered dialog owns the decision. Closing or dismissing it is safe.
-export function confirmAction(options: ConfirmOptions): Promise<boolean> {
-  if (u.modal || u.closing || u.confirmation) return Promise.resolve(false);
+export function confirmAction(
+  options: ConfirmOptions,
+  fromModal = "",
+): Promise<boolean> {
+  if (u.modal !== fromModal || u.closing || u.confirmation)
+    return Promise.resolve(false);
   return new Promise((resolve) => {
     modal(options.title, {
       confirmation: { ...options, accepted: false, resolve },
