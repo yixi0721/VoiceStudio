@@ -53,14 +53,18 @@ const options = () => get("coreState", null)?.opt || get("state", {})?.opt || {}
 
 function candidateEngineRoots() {
   const opt = options();
+  const parent = p.dirname(root);
   const list = [
     opt.engine,
     process.env.STUDIO_ENGINE,
-    p.join(p.dirname(root), "GPT-SoVITS-V5"),
-    p.join(p.dirname(root), "GPT-SoVITS"),
+    p.join(parent, "GPT-SoVITS-V"),
+    p.join(parent, "GPT-SoVITS-V5"),
+    p.join(parent, "GPT-SoVITS"),
   ];
   for (const drive of ["D:", "E:", "C:", "F:"]) {
     list.push(
+      p.join(drive + "\\", "Audio", "GPT-SoVITS-V"),
+      p.join(drive + "\\", "Audio", "GPT-SoVITS-V5"),
       p.join(drive + "\\", "AI-Tools", "GPT-SoVITS-V5"),
       p.join(drive + "\\", "GPT-SoVITS-V5"),
       p.join(drive + "\\", "GPT-SoVITS"),
@@ -93,11 +97,16 @@ function engine() {
 
 function ffmpegSearchDirs(engineDir) {
   const opt = options();
+  const parent = p.dirname(root);
   const candidates = [
     opt.ffmpeg,
     process.env.STUDIO_FFMPEG,
     p.join(root, "ffmpeg"),
     p.join(root, "ffmpeg", "bin"),
+    p.join(parent, "ffmpeg"),
+    p.join(parent, "ffmpeg", "bin"),
+    "D:\\Audio\\ffmpeg",
+    "D:\\Audio\\ffmpeg\\bin",
     engineDir,
     engineDir && p.join(engineDir, "ffmpeg"),
     engineDir && p.join(engineDir, "ffmpeg", "bin"),
