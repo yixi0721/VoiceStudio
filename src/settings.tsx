@@ -83,6 +83,7 @@ import {
   Fold,
   Row,
   Dir,
+  Listen,
   confirmAction,
 } from "./widgets";
 const sys = ["外观", "推理", "服务", "文件", "系统", "关于"],
@@ -98,6 +99,161 @@ function saveProject() {
   update();
 }
 export function ExtraDialogs() {
+  if (u.modal === "权重对比试听") {
+    const allWeights = [...s.models, ...u.models];
+    const kind = u.evalKind || "SoVITS";
+    const candidates = allWeights.filter((w) => w.kind === kind);
+    const checks: string[] = u.evalChecks || [];
+    const results: any[] = u.evalResults || [];
+    u.evalVoice ??= s.tts.voice || s.voices[0]?.id || "";
+    u.evalText ??=
+      s.draft.trim() || "清晨，第一缕阳光越过山脊，落在安静的海面上。";
+
+    const runComparison = async () => {
+      const picked = candidates.filter((w) => checks.includes(w.path));
+      const voice = s.voices.find((v: any) => v.id === u.evalVoice) || s.voices[0];
+      if (picked.length < 1 || !voice || !u.evalText.trim()) {
+        return toast("请选择音色、至少 1 个权重并输入试听台词");
+      }
+      if (!u.service.online) {
+        return toast("请先启动声屿推理服务");
+      }
+      const outRows: any[] = [];
+      u.evalResults = [];
+      for (const w of picked) {
+        const testParams = clone(s.tts);
+        testParams.voice = voice.id;
+        if (w.kind === "SoVITS") {
+          testParams.version = w.version;
+          testParams.sovits = w.origin === "预训练" ? "" : w.path;
+        } else {
+          if (w.version === "v1" || testParams.version === "v1") {
+            testParams.version = w.version;
+          }
+          testParams.gpt = w.origin === "预训练" ? "" : w.path;
+        }
+        const r = await task(
+          {
+            op: "tts",
+            ...testParams,
+            takes: 1,
+            text: u.evalText,
+            voice: clone(voice),
+          },
+          "对比合成 · " + w.name,
+        );
+        if (r) {
+          outRows.push({
+            weight: w,
+            audio: r,
+            params: testParams,
+          });
+          u.evalResults = [...outRows];
+          view();
+        }
+      }
+      if (outRows.length) toast(`已完成 ${outRows.length} 个权重的同句对比合成`);
+    };
+
+    return (
+      <>
+        <Box>
+          <Field
+            name="对比组件"
+            o={u}
+            k="evalKind"
+            list={["SoVITS", "GPT"]}
+            on={(val: string) => {
+              u.evalKind = val;
+              u.evalChecks = [];
+              view();
+            }}
+          />
+          <Field
+            name="测试音色"
+            o={u}
+            k="evalVoice"
+            list={(s.voices || []).map((v: any) => [v.id, v.name])}
+            on={(val: string) => {
+              u.evalVoice = val;
+              view();
+            }}
+          />
+        </Box>
+        <textarea
+          rows={2}
+          style={{ marginTop: 8 }}
+          value={u.evalText}
+          placeholder="输入统一测试台词…"
+          onChange={(e) => {
+            u.evalText = e.target.value;
+            view();
+          }}
+        />
+        <div className="scroll" style={{ maxHeight: "24vh", marginTop: 8 }}>
+          {candidates.map((w) => {
+            const checked = checks.includes(w.path);
+            return (
+              <div className="line" key={w.path}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={!checked && checks.length >= 6}
+                  onChange={() => {
+                    u.evalChecks = checked
+                      ? checks.filter((p) => p !== w.path)
+                      : [...checks, w.path];
+                    view();
+                  }}
+                />
+                <div className="flex">
+                  <b>{w.name}</b>
+                  <small>
+                    {w.origin} · {title(w.version)}
+                  </small>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {!!results.length && (
+          <div className="scroll" style={{ maxHeight: "22vh", marginTop: 8 }}>
+            {results.map((item, idx) => (
+              <div className="line" key={idx}>
+                <Listen item={{ ...item.audio, name: item.weight.name }} />
+                <div className="flex">
+                  <b>{item.weight.name}</b>
+                  <small>
+                    {title(item.weight.version)} · {sec(item.audio.duration)}
+                  </small>
+                </div>
+                <button
+                  className="outline"
+                  style={{ minHeight: 28, padding: "0 10px", fontSize: 12 }}
+                  onClick={() => {
+                    apply(item.weight);
+                    toast("已切换至 " + item.weight.name);
+                  }}
+                >
+                  选用
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <Actions>
+          <button
+            className="primary"
+            disabled={!!u.busy || !checks.length}
+            onClick={runComparison}
+          >
+            <Play />
+            批量合成对比（{checks.length}）
+          </button>
+        </Actions>
+      </>
+    );
+  }
   if (u.modal === "发音词典") {
     const rules = s.lexicon || [];
     const opt = s.lexiconOpt || {};
@@ -442,13 +598,30 @@ export function Models() {
             on={() => set(u, "favOnly", !u.favOnly)}
           />
         </div>
-        <button
-          className="outline"
-          onClick={() => modal("导入权重", { importPath: "", modelV: "v2" })}
-        >
-          <Plus />
-          导入权重
-        </button>
+        <div className="inline">
+          <button
+            className="outline"
+            onClick={() =>
+              modal("权重对比试听", {
+                evalKind: u.model?.kind || "SoVITS",
+                evalChecks: u.model ? [u.model.path] : [],
+                evalResults: [],
+                evalText:
+                  s.draft.trim() ||
+                  "清晨，第一缕阳光越过山脊，落在安静的海面上。",
+              })
+            }
+          >
+            多权重对比
+          </button>
+          <button
+            className="outline"
+            onClick={() => modal("导入权重", { importPath: "", modelV: "v2" })}
+          >
+            <Plus />
+            导入权重
+          </button>
+        </div>
       </Row>
       {list.slice(0, u.limit).map((w, i) => (
         <div

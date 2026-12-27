@@ -1322,6 +1322,20 @@ async function command(op, a, win) {
         cover: v.coverData ? copy(v.coverData, ext(v.cover)) : "",
       };
     }
+    case "writeSidecarSrt": {
+      const targetAudio = audioFile(a.audioPath);
+      assert(typeof a.text === "string" && a.text.trim(), "字幕内容为空");
+      const dir = p.dirname(targetAudio);
+      const base = p.basename(targetAudio, p.extname(targetAudio));
+      let srtPath = p.join(dir, base + ".srt");
+      let n = 1;
+      while (fs.existsSync(srtPath)) {
+        n++;
+        srtPath = p.join(dir, `${base} (${n}).srt`);
+      }
+      fs.writeFileSync(srtPath, a.text, { encoding: "utf8", flag: "wx" });
+      return srtPath;
+    }
     case "saveText": {
       assert(types.text.includes(a.ext), "不支持的文件类型");
       const { filePath } = await dialog.showSaveDialog(win, {

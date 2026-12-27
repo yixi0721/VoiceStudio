@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { CueInput, CueTools } from "./Rhythm";
+import { buildExportSrt } from "./subtitles";
 import {
   Plus,
   LayoutGrid,
@@ -913,17 +914,52 @@ function more(list) {
     )
   );
 }
+function orderRowsByWeightGroup(rows: any[]): { ordered: any[]; grouped: boolean } {
+  if (
+    s.opt?.groupBatchWeights === false ||
+    rows.length <= 2 ||
+    rows.some((r) => r.params?.freeze)
+  ) {
+    return { ordered: rows, grouped: false };
+  }
+  const keyOf = (r: any) =>
+    [
+      r.params?.version || "v5turbo",
+      r.params?.sovits || "",
+      r.params?.gpt || "",
+    ].join("||");
+
+  let transitions = 0;
+  for (let i = 1; i < rows.length; i++) {
+    if (keyOf(rows[i]) !== keyOf(rows[i - 1])) transitions++;
+  }
+  const buckets = new Map<string, any[]>();
+  for (const r of rows) {
+    const k = keyOf(r);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k)!.push(r);
+  }
+  if (buckets.size <= 1 || transitions <= buckets.size - 1) {
+    return { ordered: rows, grouped: false };
+  }
+  const ordered: any[] = [];
+  for (const group of buckets.values()) ordered.push(...group);
+  return { ordered, grouped: true };
+}
+
 async function queue(rows) {
   if (u.running || u.busy) return;
+  const { ordered, grouped } = orderRowsByWeightGroup(rows);
   u.running = true;
   u.stage = "idle";
   u.abort = u.paused = false;
   u.count = 0;
-  u.total = rows.length;
+  u.total = ordered.length;
   u.started = Date.now();
+  if (grouped) toast("已按模型权重分组调度，减少显存切模开销");
   view();
   try {
-    for (const r of rows) {
+    for (const r of ordered) {
       while (u.paused && !u.abort)
         await new Promise((res) => setTimeout(res, 300));
       if (u.abort) break;
@@ -1105,11 +1141,30 @@ export function Batch() {
               exportBox(
                 sel
                   .filter((x) => x.result)
-                  .map((x) => ({ ...x.result, times: x.times })),
+                  .map((x) => ({ ...x.result, text: x.text, times: x.times })),
               )
             }
           >
             导出
+          </button>
+          <button
+            disabled={!sel.some((x) => x.result)}
+            title="根据实际生成时长与间隔反向导出对齐的 SRT 字幕"
+            onClick={async () => {
+              const ready = sel
+                .filter((x) => x.result)
+                .map((x) => ({ ...x.result, text: x.text, times: x.times }));
+              const srtText = buildExportSrt(ready, {
+                gap: s.opt.batchGap ?? 0.3,
+                timeline: ready.every((x) => Array.isArray(x.times)),
+                merge: true,
+              });
+              if (!srtText) return toast("暂无可导出的字幕条目");
+              const saved = await call("saveText", { text: srtText, ext: "srt" });
+              if (saved) toast("已导出同步 SRT 字幕");
+            }}
+          >
+            导出 SRT
           </button>
           <button
             disabled={u.running || !sel.some((x) => x.status === "失败")}

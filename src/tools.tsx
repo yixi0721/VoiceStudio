@@ -857,10 +857,46 @@ export async function loadLabels(file?: any) {
   });
   add(rows.map((r, i) => ({ ...r, ...infos[i], id: uid() })));
 }
+export async function auditDataset() {
+  if (!s.rows.length || u.busy) return;
+  await task(
+    {
+      op: "qualityCheck",
+      rows: s.rows.map((r: any) => ({
+        id: r.id,
+        path: r.path,
+        text: r.text,
+        language: r.language,
+      })),
+    },
+    "数据集音频体检",
+    (res) => {
+      if (!res?.items) return;
+      const byId = new Map<string, any>(
+        res.items.map((it: any) => [String(it.id), it]),
+      );
+      for (const row of s.rows) {
+        const hit = byId.get(String(row.id));
+        if (hit) {
+          row.issues = hit.issues || [];
+          row.metrics = hit.metrics || {};
+        }
+      }
+      update("rows");
+      toast(
+        res.flagged
+          ? `体检完成：检出 ${res.flagged} / ${res.total} 条需复核片段`
+          : `体检通过：全部 ${res.total} 条片段指标正常`,
+      );
+    },
+  );
+}
+
 export function Dataset() {
   const a = s.rows,
     edit = s.page === 7,
-    total = a.reduce((n, r) => n + r.duration, 0);
+    total = a.reduce((n, r) => n + r.duration, 0),
+    issueCount = a.filter((r) => r.issues?.length).length;
   let r = a[u.cursor];
   return (
     <div className="pad stack data">
@@ -872,12 +908,22 @@ export function Dataset() {
               <strong>{s.train.exp}</strong>
               <small>
                 {a.length} 个片段　·　{sec(total).padStart(5, "0")}
+                {issueCount ? `　·　${issueCount} 条体检提示` : ""}
               </small>
             </div>
             <ChevronDown />
           </button>
         </div>
-        {chooseInputs()}
+        <div className="inline">
+          <button
+            className="outline"
+            disabled={!a.length || !!u.busy}
+            onClick={auditDataset}
+          >
+            自动体检
+          </button>
+          {chooseInputs()}
+        </div>
       </Row>
       {edit && (
         <Row>
@@ -895,6 +941,7 @@ export function Dataset() {
               <option>待校对</option>
               <option>已校对</option>
               <option>异常</option>
+              <option value="体检提示">体检提示</option>
             </select>
           </div>
           <button data-import onClick={loadLabels}>
@@ -942,9 +989,14 @@ export function Dataset() {
           .filter(
             ({ x }) =>
               !edit ||
-              ((x.text + x.name).includes(u.query || "") &&
+              ((x.text + x.name + (x.issues || []).join(" ")).includes(
+                u.query || "",
+              ) &&
                 (!u.filter ||
-                  u.filter === (x.bad ? "异常" : x.ok ? "已校对" : "待校对"))),
+                  (u.filter === "体检提示"
+                    ? !!x.issues?.length
+                    : u.filter ===
+                      (x.bad ? "异常" : x.ok ? "已校对" : "待校对")))),
           )
           .slice(0, u.limit)
           .map(({ x, i }) => (
@@ -1016,17 +1068,24 @@ export function Dataset() {
               <time>{sec(x.duration).padStart(5, "0")}</time>
               <button
                 disabled={!x.text}
+                title={x.issues?.length ? x.issues.join(" · ") : undefined}
                 onClick={() => {
                   x.bad = false;
                   set(x, "ok", !x.ok);
                 }}
               >
-                {x.bad ? (
+                {x.bad || x.issues?.length ? (
                   <TriangleAlert />
                 ) : x.ok ? (
                   <Check className="current" />
                 ) : null}
-                {x.bad ? "异常" : x.ok ? "已校对" : "待校对"}
+                {x.bad
+                  ? "异常"
+                  : x.issues?.length
+                    ? x.issues[0]
+                    : x.ok
+                      ? "已校对"
+                      : "待校对"}
               </button>
             </div>
           ))}
@@ -1428,6 +1487,25 @@ async function runTrain(op) {
     u.logs = [];
     u.progressText = "";
   }
+  const recordTrainingRun = (weights: string[] = [], status = "完成") => {
+    if (op !== "train" || !u.loss?.length) return;
+    const entry = {
+      id: uid(),
+      exp: s.train.exp,
+      kind: s.train.kind,
+      version: s.train.version,
+      epochs: s.train.epochs,
+      batch: s.train.batch,
+      lr: s.train.lr,
+      loss: u.loss.slice(-1200),
+      weights,
+      status,
+      date: Date.now(),
+    };
+    s.trainingRuns = [entry, ...(s.trainingRuns || [])].slice(0, 30);
+    u.selectedRunId = entry.id;
+    update("trainingRuns");
+  };
   return task(
     { ...s.train, op, rows: clone(s.rows), ticket: ticket?.token },
     op === "train" ? "模型训练" : "数据集格式化",
@@ -1436,6 +1514,7 @@ async function runTrain(op) {
         Object.assign(s.train, r);
         toast("所选步骤已完成");
       } else {
+        recordTrainingRun(r?.weights || [], "完成");
         toast(
           "训练完成 · " +
             r.weights.length +
@@ -1449,23 +1528,58 @@ async function runTrain(op) {
       }
     },
     () => runTrain(op),
-  );
+  ).finally(() => {
+    if (op === "train" && u.loss?.length) {
+      const latest = s.trainingRuns?.[0];
+      if (!latest || Date.now() - latest.date > 3000) {
+        recordTrainingRun([], u.cancelled ? "已中止" : "结束");
+      }
+    }
+  });
 }
 export function Train() {
   useGpuMeter();
-  const L = u.loss.slice(-1200),
-    lo = Math.min(...L),
-    hi = Math.max(...L);
+  const savedRuns: any[] = s.trainingRuns || [];
+  const activeSaved =
+    u.job === "train" || u.loss.length
+      ? null
+      : savedRuns.find((r) => r.id === u.selectedRunId) ||
+        savedRuns.find((r) => r.exp === s.train.exp) ||
+        savedRuns[0] ||
+        null;
+  const sourceLoss: number[] =
+    u.job === "train" || u.loss.length ? u.loss : activeSaved?.loss || [];
+  const L = sourceLoss.slice(-1200),
+    lo = L.length ? Math.min(...L) : 0,
+    hi = L.length ? Math.max(...L) : 1;
   return (
     <div className="pad stack trainingPage">
       <Row>
         <h2>
           {s.train.exp} · {s.train.kind}
         </h2>
-        <button className="outline" onClick={() => modal("数据集管理")}>
-          <Folder />
-          切换实验
-        </button>
+        <div className="inline">
+          <button
+            className="outline"
+            disabled={blocked()}
+            onClick={() =>
+              modal("权重对比试听", {
+                evalKind: s.train.kind === "GPT" ? "GPT" : "SoVITS",
+                evalChecks: [],
+                evalResults: [],
+                evalText:
+                  s.draft.trim() ||
+                  "清晨，第一缕阳光越过山脊，落在安静的海面上。",
+              })
+            }
+          >
+            对比试听
+          </button>
+          <button className="outline" onClick={() => modal("数据集管理")}>
+            <Folder />
+            切换实验
+          </button>
+        </div>
       </Row>
       <Row>
         <span>{u.gpu[0]}</span>
@@ -1486,9 +1600,31 @@ export function Train() {
       <Recovery />
       <div className="timeline">
         <Row>
-          <b>Loss</b>
+          <div className="inline">
+            <b>Loss</b>
+            {u.job !== "train" && savedRuns.length > 0 && (
+              <select
+                aria-label="历史训练记录"
+                value={activeSaved?.id || ""}
+                onChange={(e) => {
+                  u.loss = [];
+                  set(u, "selectedRunId", e.target.value);
+                }}
+              >
+                {savedRuns.map((run) => (
+                  <option key={run.id} value={run.id}>
+                    {run.exp} · {run.kind} ({new Date(run.date).toLocaleDateString()})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
           <small>
-            {L.length ? u.progressText || L.at(-1) : "等待训练数据"}
+            {L.length
+              ? (u.job === "train" && u.progressText
+                  ? u.progressText
+                  : `最新 ${L.at(-1)?.toFixed(4)} · 最低 ${lo.toFixed(4)}（${L.length} 步）`)
+              : "等待训练数据"}
           </small>
         </Row>
         <svg viewBox="0 0 700 115" width="100%" height="125">

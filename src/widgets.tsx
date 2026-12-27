@@ -229,6 +229,7 @@ export function Avatar({ v, big = false }: any) {
 export { Wave, Listen, Player } from "./playback";
 import { ExpandedPlayer } from "./playback";
 import { initial, expDefaults } from "./store";
+import { buildExportSrt } from "./subtitles";
 function Precision({ val, min, max, step, change, name, suffix, k, disabled }) {
   const [draft, edit] = useState<string | null>(null);
   const digits = (String(step).split(".")[1] || "").length;
@@ -342,6 +343,9 @@ export function ExportDialog() {
   const o = u.ex,
     items = u.exports;
   const timed = items.every((x) => x.times);
+  const canSrt =
+    (items.length === 1 || o.merge) &&
+    items.some((x) => (x?.text || x?.name || "").trim());
   return (
     <>
       <Field name="文件名" o={o} k="pattern" />
@@ -367,6 +371,14 @@ export function ExportDialog() {
           )}
         </>
       )}
+      {canSrt && (
+        <Field
+          name="同时生成同步 SRT 字幕"
+          type="check"
+          o={o}
+          k="exportSrt"
+        />
+      )}
       <Output o={o} />
       <Actions>
         <button
@@ -382,11 +394,25 @@ export function ExportDialog() {
                 times: o.merge && o.timeline ? items.map((x) => x.times) : null,
               },
               "导出中",
-              (r) => {
+              async (r) => {
+                let srtSaved = "";
+                if (canSrt && o.exportSrt && r?.[0]?.path) {
+                  const srtContent = buildExportSrt(items, {
+                    gap: o.gap,
+                    timeline: o.timeline,
+                    merge: o.merge,
+                  });
+                  if (srtContent) {
+                    srtSaved = await call("writeSidecarSrt", {
+                      audioPath: r[0].path,
+                      text: srtContent,
+                    });
+                  }
+                }
                 modal("");
                 s.lastExport = r[0].path.slice(0, r[0].path.lastIndexOf("\\"));
                 update();
-                toast("已导出音频");
+                toast(srtSaved ? "已导出音频与同步 SRT 字幕" : "已导出音频");
               },
             )
           }

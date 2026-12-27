@@ -275,6 +275,126 @@ def separator(mode, o):
     )
 
 
+def _read_pcm_mono(path_str: str):
+    """Read mono float samples in [-1, 1] and sample rate using stdlib wave fast-path or soundfile."""
+    import array
+    import math
+
+    p = Path(path_str)
+    if p.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(p), "rb") as wf:
+                sr = wf.getframerate()
+                nch = max(1, wf.getnchannels())
+                sw = wf.getsampwidth()
+                nframes = wf.getnframes()
+                raw = wf.readframes(nframes)
+                if sw == 2 and sr > 0:
+                    arr = array.array("h")
+                    arr.frombytes(raw)
+                    if nch == 1:
+                        return [x / 32768.0 for x in arr], sr
+                    mono = []
+                    for i in range(0, len(arr), nch):
+                        mono.append(sum(arr[i : i + nch]) / (nch * 32768.0))
+                    return mono, sr
+        except Exception:
+            pass
+    try:
+        import soundfile as sf
+
+        data, sr = sf.read(str(p), always_2d=True, dtype="float32")
+        mono = data.mean(axis=1).tolist()
+        return mono, int(sr)
+    except Exception:
+        converted = wav(str(p), rate=16000)
+        try:
+            return _read_pcm_mono(str(converted))
+        finally:
+            Path(converted).unlink(missing_ok=True)
+
+
+def inspect_dataset_quality(o):
+    """Audit dataset rows for duration bounds, peak clipping, low level, silence ratio, and char rate."""
+    import math
+
+    rows = o.get("rows") or []
+    min_dur = float(o.get("minDur", 1.5))
+    max_dur = float(o.get("maxDur", 15.0))
+    report = []
+    flagged_count = 0
+
+    for idx, row in enumerate(rows):
+        if idx % 20 == 0 and len(rows) > 20:
+            progress(f"体检音频 {idx + 1} / {len(rows)}")
+        r_id = row.get("id", str(idx))
+        path_str = row.get("path", "")
+        text = str(row.get("text") or "").strip()
+        issues = []
+        metrics = {}
+        p = Path(path_str)
+        if not path_str or not p.is_file():
+            issues.append("文件不存在")
+            flagged_count += 1
+            report.append({"id": r_id, "issues": issues, "metrics": metrics})
+            continue
+        if not text:
+            issues.append("缺少标注文本")
+        try:
+            samples, sr = _read_pcm_mono(path_str)
+            dur = len(samples) / float(sr) if sr > 0 else 0.0
+            peak = max((abs(x) for x in samples), default=0.0)
+            sum_sq = sum(x * x for x in samples)
+            rms = math.sqrt(sum_sq / len(samples)) if samples else 0.0
+            peak_db = 20.0 * math.log10(max(peak, 1e-7))
+            rms_db = 20.0 * math.log10(max(rms, 1e-7))
+
+            hop = max(1, int(sr * 0.02))
+            frame_energies = []
+            for start in range(0, max(0, len(samples) - hop + 1), hop):
+                chunk = samples[start : start + hop]
+                frame_energies.append(math.sqrt(sum(c * c for c in chunk) / len(chunk)))
+            gate = max(0.0025, min(0.015, peak * 0.035))
+            voiced_frames = sum(1 for e in frame_energies if e > gate)
+            voiced_ratio = (
+                voiced_frames / float(len(frame_energies)) if frame_energies else 0.0
+            )
+
+            clean_units = len(re.sub(r"[\s\W_]+", "", text, flags=re.UNICODE))
+            cps = clean_units / dur if dur > 0 else 0.0
+
+            metrics = {
+                "duration": round(dur, 2),
+                "peakDb": round(peak_db, 1),
+                "rmsDb": round(rms_db, 1),
+                "voicedRatio": round(voiced_ratio, 2),
+                "charsPerSec": round(cps, 2),
+            }
+            if dur < min_dur:
+                issues.append(f"过短 ({dur:.1f}s)")
+            elif dur > max_dur:
+                issues.append(f"过长 ({dur:.1f}s)")
+            if peak_db >= -0.15:
+                issues.append("削波失真")
+            elif peak_db < -28.0 or rms_db < -42.0:
+                issues.append("音量过低")
+            if dur >= 0.8 and voiced_ratio < 0.25:
+                issues.append("静音占比过高")
+            if clean_units > 0 and dur > 0.5:
+                if cps > 13.5:
+                    issues.append("语速/字长偏密")
+                elif dur > 3.5 and cps < 0.6:
+                    issues.append("字数偏少（疑漏标）")
+        except Exception as exc:
+            issues.append("读取失败: " + str(exc)[:32])
+
+        if issues:
+            flagged_count += 1
+        report.append({"id": r_id, "issues": issues, "metrics": metrics})
+
+    return {"total": len(rows), "flagged": flagged_count, "items": report}
+
+
 def execute(o):
     op = o["op"]
     files = o["files"]
