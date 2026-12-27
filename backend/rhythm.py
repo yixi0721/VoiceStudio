@@ -240,6 +240,8 @@ def compose(plan, mode, lang, folder, cache, output, synth, notify, default_gap)
             yield p, x, sr
 
     # Keep aborted renders outside the user's output library.
+    if cache:
+        Path(cache).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="rhythm-", dir=cache) as tmp:
         path = Path(tmp) / "take.wav"
         stream = None
