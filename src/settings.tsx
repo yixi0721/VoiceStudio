@@ -805,6 +805,10 @@ const configKeys = [
   "autoAsr",
   "tray",
   "fast",
+  "backendType",
+  "externalModel",
+  "localApiPort",
+  "groupBatchWeights",
 ];
 export function SettingsPage() {
   let o = s.opt,
@@ -962,25 +966,124 @@ export function SettingsPage() {
             {st.error && <p className="error">{st.error}</p>}
             <Field
               o={o}
+              k="backendType"
+              name="后端服务协议"
+              disabled={st.owned || blocked()}
+              list={[
+                ["gradio", "GPT-SoVITS Gradio（标准/快速）"],
+                ["gsv-api-v2", "GPT-SoVITS api_v2（REST）"],
+                ["openai-tts", "OpenAI 兼容本地服务（CosyVoice / IndexTTS2 等）"],
+              ]}
+              on={async (v: string) => {
+                set(o, "backendType", v);
+                await save();
+                await service("probe");
+              }}
+            />
+            {o.backendType === "openai-tts" && (
+              <Field
+                o={o}
+                k="externalModel"
+                name="外部模型标识"
+                placeholder="tts-1"
+              />
+            )}
+            <Field
+              o={o}
               k="port"
               name="服务端口"
               min={1024}
               max={65535}
               disabled={st.owned || blocked() || st.online}
             />
-            <Field
-              o={o}
-              k="fast"
-              name="下次启动模式"
-              list={[
-                [false, "标准推理"],
-                [true, "快速推理"],
-              ]}
-              on={(v) => set(o, "fast", v)}
-            />
+            {(!o.backendType || o.backendType === "gradio") && (
+              <Field
+                o={o}
+                k="fast"
+                name="下次启动模式"
+                list={[
+                  [false, "标准推理"],
+                  [true, "快速推理"],
+                ]}
+                on={(v) => set(o, "fast", v)}
+              />
+            )}
+            <Field name="批量配音按模型权重分组调度" o={o} k="groupBatchWeights" />
             <Field name="自动启动引擎" o={o} k="auto" />
             <Field name="退出时释放声屿引擎" o={o} k="release" />
             <ServiceButtons />
+            <Fold name="本地受控 API（OpenAI 兼容 · 仅 127.0.0.1）">
+              <Field
+                name="启用本地 API 服务"
+                type="check"
+                o={o}
+                k="localApiEnabled"
+                on={async (enabled: boolean) => {
+                  set(o, "localApiEnabled", enabled);
+                  await save();
+                  const r = await call("localApi", {
+                    enabled,
+                    port: o.localApiPort || 9882,
+                  });
+                  u.localApiToken = r.token;
+                  if (r.service) u.service = r.service;
+                  view();
+                  toast(
+                    enabled
+                      ? `本地 API 已启动：127.0.0.1:${r.status.port}`
+                      : "本地 API 已关闭",
+                  );
+                }}
+              />
+              <Field
+                name="本地 API 端口"
+                o={o}
+                k="localApiPort"
+                min={1024}
+                max={65535}
+                disabled={!!o.localApiEnabled}
+              />
+              <Row>
+                <small className="flex">
+                  {st.localApi?.running
+                    ? `运行中 · ${st.localApi.url}/audio/speech`
+                    : "默认关闭，不暴露任何端口。开启后需携带 Bearer Token 访问。"}
+                </small>
+              </Row>
+              <Row>
+                <button
+                  onClick={() =>
+                    navigator.clipboard
+                      .writeText(
+                        `http://127.0.0.1:${o.localApiPort || 9882}/v1`,
+                      )
+                      .then(() => toast("已复制接口 Base URL"))
+                  }
+                >
+                  复制 Base URL
+                </button>
+                <button
+                  disabled={!u.localApiToken}
+                  onClick={() =>
+                    navigator.clipboard
+                      .writeText(u.localApiToken)
+                      .then(() => toast("已复制 Bearer Token"))
+                  }
+                >
+                  复制 Token
+                </button>
+                <button
+                  onClick={async () => {
+                    const r = await call("localApi", { action: "rotateToken" });
+                    u.localApiToken = r.token;
+                    view();
+                    toast("已重置本地 API 密钥");
+                  }}
+                >
+                  重置密钥
+                </button>
+              </Row>
+            </Fold>
           </>
         )}
         {u.mainTab === 3 && (

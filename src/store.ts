@@ -173,6 +173,11 @@ export const s: any = {
     lowPower: false,
     auto: true,
     port: 9872,
+    backendType: "gradio",
+    externalModel: "tts-1",
+    localApiEnabled: false,
+    localApiPort: 9882,
+    groupBatchWeights: true,
     release: true,
     fmt: "wav",
     autoAsr: true,
@@ -1053,6 +1058,7 @@ export async function init() {
   s.projectName ||= "默认工程";
   s.activeProjectId ||= "default";
   u.service = b.service;
+  u.localApiToken = b.localApiToken || "";
   u.diagnostics = b.diagnostics || {};
   u.uvr = b.uvr;
   u.audioModels = b.audioModels;

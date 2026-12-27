@@ -80,23 +80,18 @@ def generate(o):
     )
     if plan and o.get("freeze"):
         raise ValueError("使用停顿、局部语速或行内情绪时，请先关闭复用上次语义")
-    from gradio_client import handle_file
+    from adapters import create_adapter
 
     start = time.monotonic()
-    try:
-        c = _get_client(o["port"])
-        _ = c.config["dependencies"]
-    except Exception:
-        c = _get_client(o["port"], force_new=True)
-    fast = any(x["api_name"] == "inference" for x in c.config["dependencies"])
-    check(fast == bool(o.get("fast")), "当前服务模式不同，请先在设置切换引擎")
+    adapter = create_adapter(o)
+    fast = bool(adapter.fast)
     s, g = target(o)
-    if o.get("switchS"):
-        progress("正在加载 " + o["version"])
-        c.predict(s, "中文", "中文", api_name="/change_sovits_weights")
-    if o.get("switchG"):
-        progress("正在加载 GPT")
-        c.predict(g, api_name="/change_gpt_weights")
+    if o.get("switchS") or o.get("switchG"):
+        adapter.switch_weights(
+            s if o.get("switchS") else None,
+            g if o.get("switchG") else None,
+            o.get("version", ""),
+        )
     if o.get("loadOnly"):
         return dict(loaded=True)
     voice = o["voice"]
@@ -109,12 +104,11 @@ def generate(o):
             check(2.999 <= duration(r_path) <= 10.001, "参考音频长度需为 3–10 秒")
             check(free or str(r_text).strip(), "请填写参考音频的文本")
             checked_refs.add(r_path)
-    extras = (
-        [handle_file(x) for x in voice.get("extra", [])]
+    extra_refs = (
+        list(voice.get("extra", []))
         if o["version"].startswith(("v1", "v2"))
         else None
     )
-    p = [o["k"], o["p"], o["temp"]]
     lang = o["lang"]
     steps = o["steps"]
     parts = [] if plan else legacy_lines(raw_text)
@@ -125,54 +119,31 @@ def generate(o):
             ref_path, ref_text, prompt_lang = _resolve_reference(
                 voice, emotion or default_emotion, o.get("refLang")
             )
-            if fast:
-                args = [
-                    t,
-                    lang,
-                    handle_file(ref_path),
-                    extras or None,
-                    ref_text,
-                    prompt_lang,
-                    *p,
-                    cut,
-                    o["batchSize"],
-                    speed,
-                    free,
-                    o["bucket"],
-                    o["pause"],
-                    seed_value,
-                    seed_value == -1,
-                    o["graph"],
-                    o["flash"],
-                    o["penalty"],
-                    steps,
-                    o.get("sr", False),
-                    o["cfg"],
-                ]
-                a = c.predict(*args, api_name="/inference")[0]
-            else:
-                args = [
-                    handle_file(ref_path),
-                    ref_text,
-                    prompt_lang,
-                    t,
-                    lang,
-                    cut,
-                    *p,
-                    free,
-                    speed,
-                    o["freeze"] and len(parts) == 1,
-                    extras or None,
-                    steps,
-                    o.get("sr", False),
-                    o["pause"],
-                    o["graph"],
-                    o["flash"],
-                    0.0,
-                ]
-                a = c.predict(*args, api_name="/get_tts_wav")
-            check(a and Path(a).is_file(), "服务没有返回音频")
-            return a
+            return adapter.synthesize(
+                text=t,
+                lang=lang,
+                ref_path=ref_path,
+                ref_text=ref_text,
+                prompt_lang=prompt_lang,
+                extra_refs=extra_refs,
+                cut=cut,
+                speed=speed,
+                pause=o["pause"],
+                top_k=o["k"],
+                top_p=o["p"],
+                temperature=o["temp"],
+                free_ref_text=free,
+                freeze=bool(o.get("freeze")) and len(parts) == 1,
+                steps=steps,
+                sr=bool(o.get("sr", False)),
+                cfg=o.get("cfg", 0.0),
+                batch_size=o.get("batchSize", 1),
+                bucket=bool(o.get("bucket", True)),
+                seed=seed_value,
+                graph=bool(o.get("graph", True)),
+                flash=bool(o.get("flash", True)),
+                penalty=o.get("penalty", 1.35),
+            )
 
         return render
 

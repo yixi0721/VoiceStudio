@@ -64,6 +64,7 @@ async function build() {
     "main.cjs",
     "host.cjs",
     "storage.cjs",
+    "local-api.cjs",
     "engine-lifecycle.cjs",
     "preload.cjs",
     "index.html",

@@ -2,8 +2,9 @@ const { app, dialog, shell } = require("electron"),
   fs = require("node:fs"),
   p = require("node:path"),
   { spawn, execFile } = require("node:child_process"),
-  { openStorage } = require("./storage.cjs");
-const { randomUUID, createHash } = require("crypto");
+  { openStorage } = require("./storage.cjs"),
+  { createLocalApiController } = require("./local-api.cjs");
+const { randomUUID, randomBytes, createHash } = require("crypto");
 const root = p.dirname(process.execPath),
   loc = p.join(root, "location.json");
 function read(f, d) {
@@ -313,6 +314,32 @@ let ownerKey = "",
   choices = [],
   lastError = "",
   online = false;
+const backendType = () => String(options().backendType || "gradio");
+
+function getOrCreateApiToken() {
+  let tok = get("localApiToken", "");
+  if (typeof tok !== "string" || tok.length < 24) {
+    tok = randomBytes(24).toString("hex");
+    put("localApiToken", tok);
+  }
+  return tok;
+}
+
+function rotateApiToken() {
+  const tok = randomBytes(24).toString("hex");
+  put("localApiToken", tok);
+  return tok;
+}
+
+const localApi = createLocalApiController({
+  dataDir: data,
+  getToken: getOrCreateApiToken,
+  getState: () => get("state", {}) || {},
+  getServiceState: () => state(),
+  synthesize: (job) => run(job),
+  transcode: (job) => run(job),
+});
+
 function state() {
   return {
     ...lifecycle.status(),
@@ -320,6 +347,8 @@ function state() {
     starting,
     online,
     fast,
+    backendType: backendType(),
+    localApi: localApi.status(),
     url: url(),
     loaded,
     choices,
@@ -331,7 +360,58 @@ function state() {
   };
 }
 async function probe() {
+  const bType = backendType();
   try {
+    if (bType === "gsv-api-v2") {
+      const r = await fetch(url() + "/openapi.json", {
+        signal: AbortSignal.timeout(2200),
+        headers: { connection: "close" },
+        redirect: "error",
+      });
+      assert(r.ok, "api_v2 服务未响应");
+      const spec = await r.json();
+      assert(spec?.paths?.["/tts"], "端口不是 GPT-SoVITS api_v2 服务");
+      fast = true;
+      online = true;
+      lastError = "";
+      return state();
+    }
+    if (bType === "openai-tts") {
+      let ok = false;
+      for (const ep of ["/v1/models", "/health", "/openapi.json"]) {
+        try {
+          const r = await fetch(url() + ep, {
+            signal: AbortSignal.timeout(2000),
+            headers: {
+              connection: "close",
+              ...(options().externalApiKey
+                ? { Authorization: "Bearer " + options().externalApiKey }
+                : {}),
+            },
+            redirect: "error",
+          });
+          if (r.ok || r.status === 401 || r.status === 404) {
+            if (r.ok) {
+              ok = true;
+              break;
+            }
+          }
+        } catch {}
+      }
+      if (!ok) {
+        // Some minimal local OpenAI TTS wrappers only implement POST /v1/audio/speech (returning 405 on GET)
+        const r = await fetch(url() + "/v1/audio/speech", {
+          signal: AbortSignal.timeout(2000),
+          headers: { connection: "close" },
+          redirect: "error",
+        });
+        assert([200, 400, 405, 422].includes(r.status), "未检测到兼容的本地 TTS 服务");
+      }
+      fast = true;
+      online = true;
+      lastError = "";
+      return state();
+    }
     const r = await fetch(url() + "/config", {
       signal: AbortSignal.timeout(2200),
       headers: { connection: "close" },
@@ -341,8 +421,12 @@ async function probe() {
     const c = await r.json();
     const api = c.dependencies.find(
       (d) =>
-        (d.api_name === "get_tts_wav" && d.inputs.length === 19) ||
-        (d.api_name === "inference" && d.inputs.length === 23),
+        (d.api_name === "get_tts_wav" &&
+          d.inputs.length >= 17 &&
+          d.inputs.length <= 23) ||
+        (d.api_name === "inference" &&
+          d.inputs.length >= 20 &&
+          d.inputs.length <= 27),
     );
     assert(
       api && c.dependencies.some((x) => x.api_name === "change_sovits_weights"),
@@ -973,11 +1057,17 @@ async function run(o, internal = false) {
   let pair;
   if (o.op === "tts") {
     assert((await probe()).online, "服务未连接，请进入设置重试");
+    const bType = o.backendType || backendType();
+    o.backendType = bType;
+    o.externalModel = opt.externalModel || "tts-1";
+    o.externalApiKey = opt.externalApiKey || "";
     pair = targets(o);
-    assert(
-      choices.every((c, i) => c.includes(pair[i])),
-      "当前服务未注册该权重。请用声屿启动或重启引擎以加载新增模型",
-    );
+    if (bType === "gradio") {
+      assert(
+        choices.every((c, i) => c.includes(pair[i])),
+        "当前服务未注册该权重。请用声屿启动或重启引擎以加载新增模型",
+      );
+    }
     if (!o.loadOnly) {
       // Pick any configured offline Whisper model for natural pause alignment or ASR verification.
       const whisperDir = resolveAlignmentDir();
@@ -990,9 +1080,9 @@ async function run(o, internal = false) {
     }
     o.port = port();
     o.fast = fast;
-    o.switchS = pair[0] !== loaded[0];
-    o.switchG = pair[1] !== loaded[1];
-    o.output = opt.output || p.join(data, "Outputs");
+    o.switchS = bType !== "openai-tts" && pair[0] !== loaded[0];
+    o.switchG = bType !== "openai-tts" && pair[1] !== loaded[1];
+    o.output = o.output || opt.output || p.join(data, "Outputs");
   }
   if (!light)
     assert(
@@ -1147,9 +1237,14 @@ function bootstrap() {
   }
   const engDir = engine();
   const ffDirs = ffmpegSearchDirs(engDir);
+  const bootOpt = s.opt || {};
+  if (bootOpt.localApiEnabled) {
+    localApi.start(bootOpt.localApiPort || 9882).catch((e) => log(e.message));
+  }
   return {
     s,
     service: state(),
+    localApiToken: getOrCreateApiToken(),
     audioModels,
     diagnostics: {
       hasEngine: fs.existsSync(p.join(engDir, "runtime", "python.exe")),
@@ -1180,6 +1275,17 @@ const gpu = () =>
   );
 async function command(op, a, win) {
   switch (op) {
+    case "localApi": {
+      if (a.action === "rotateToken") {
+        return { token: rotateApiToken(), status: localApi.status() };
+      }
+      if (a.enabled) {
+        const st = await localApi.start(a.port || 9882);
+        return { token: getOrCreateApiToken(), status: st, service: state() };
+      }
+      const st = await localApi.stop();
+      return { token: getOrCreateApiToken(), status: st, service: state() };
+    }
     case "boot":
       return bootstrap();
     case "save":
@@ -1470,6 +1576,7 @@ module.exports = {
   setSend: (f) => (send = f),
   cleanup: async () => {
     watchPlayback(null);
+    await localApi.stop().catch(() => {});
     const finishing = lifecycle.shutdown();
     if (!lifecycle.restoring) await cancel();
     await finishing;
