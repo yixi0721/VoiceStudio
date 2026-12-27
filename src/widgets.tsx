@@ -323,7 +323,13 @@ export function Output({ o }: any) {
         step={1}
         k="gain"
       />
-      <Field o={o} k="norm" name="响度归一化" />
+      <Field o={o} k="norm" name="响度归一化（EBU R128）" />
+      <Fold name="人声后期效果">
+        <Field o={o} k="highpass" name="低频切除（80 Hz）" />
+        <Field o={o} k="deess" name="柔和去齿音" />
+        <Field o={o} k="comp" name="人声动态压缩" />
+        <Field o={o} k="room" name="自然空间感" />
+      </Fold>
       <Dir o={o} />
     </>
   );
@@ -350,6 +356,12 @@ export function ExportDialog() {
               {!o.timeline && (
                 <Field name="间隔（秒）" o={o} k="gap" min={0} max={60} />
               )}
+              <Field
+                name="均衡各句响度"
+                type="check"
+                o={o}
+                k="levelSegments"
+              />
             </>
           )}
         </>

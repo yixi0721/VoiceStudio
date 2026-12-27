@@ -444,6 +444,16 @@ export function Sound() {
         <Field o={o} k="graph" name="CUDA Graph" />
         <Field o={o} k="flash" name="Flash Attention" />
         <Field o={o} k="cache" name="复用相同历史结果" />
+        <button className="field" onClick={() => modal("发音词典")}>
+          <span>发音词典与文本清洗</span>
+          <small>
+            {s.lexiconOpt?.enabled !== false &&
+            (s.lexicon || []).some((r) => r.enabled !== false)
+              ? (s.lexicon || []).filter((r) => r.enabled !== false).length +
+                " 条生效"
+              : "配置"}
+          </small>
+        </button>
         <button
           onClick={() => {
             Object.assign(o, clone(initial), {

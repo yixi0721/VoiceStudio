@@ -118,15 +118,78 @@ def recognize(o):
     return result
 
 
-def convert(p, out, o):
-    args = []
+def _measure_loudnorm(p, target_i=-16.0, target_tp=-1.5, target_lra=11.0):
+    """Run Pass 1 of EBU R128 loudnorm and return linear Pass 2 filter string if measurable."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-i",
+                str(p),
+                "-af",
+                f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json",
+                "-f",
+                "null",
+                "-",
+            ],
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            creationflags=0x08000000,
+            encoding="utf8",
+            errors="replace",
+        )
+        if proc.returncode != 0 or not proc.stderr:
+            return None
+        match = re.search(r"\{\s*\"input_i\"[\s\S]*?\}", proc.stderr)
+        if not match:
+            return None
+        stats = json.loads(match.group(0))
+        in_i = float(stats["input_i"])
+        in_tp = float(stats["input_tp"])
+        in_lra = float(stats["input_lra"])
+        in_thresh = float(stats["input_thresh"])
+        offset = float(stats["target_offset"])
+        if not all(abs(x) < 1e4 for x in (in_i, in_tp, in_lra, in_thresh, offset)):
+            return None
+        return (
+            f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
+            f":measured_I={in_i:.2f}:measured_TP={in_tp:.2f}"
+            f":measured_LRA={in_lra:.2f}:measured_thresh={in_thresh:.2f}"
+            f":offset={offset:.2f}:linear=true"
+        )
+    except Exception:
+        return None
+
+
+def build_audio_filters(o, measured_loudnorm=None):
     filters = []
+    if o.get("highpass"):
+        filters.append("highpass=f=80")
     if o.get("mode") == "降噪":
         filters.append("afftdn=nf=-25:tn=1:nr=" + str(float(o.get("noise", 12))))
+    if o.get("deess"):
+        filters.append("equalizer=f=6800:t=q:w=2.2:g=-3.5")
+    if o.get("comp"):
+        filters.append(
+            "acompressor=threshold=-18dB:ratio=2.5:attack=12:release=140:makeup=1.5"
+        )
+    if o.get("room"):
+        filters.append("aecho=0.8:0.88:22|37:0.12|0.08")
     if o.get("norm"):
-        filters.append("loudnorm=I=-16:TP=-1.5:LRA=11")
+        filters.append(measured_loudnorm or "loudnorm=I=-16:TP=-1.5:LRA=11")
     if o.get("gain"):
         filters.append("volume=" + str(float(o["gain"])) + "dB")
+    return filters
+
+
+def convert(p, out, o):
+    args = []
+    measured = _measure_loudnorm(p) if o.get("norm") else None
+    filters = build_audio_filters(o, measured)
     if filters:
         args += ["-af", ",".join(filters)]
     if o.get("rate"):
@@ -235,7 +298,13 @@ def execute(o):
         return info(wav(files[0], rate=44100))
     if op == "merge":
         files = [
-            join(files, unique(CACHE, ident(), "wav"), o.get("gap", 0), o.get("times"))
+            join(
+                files,
+                unique(CACHE, ident(), "wav"),
+                o.get("gap", 0),
+                o.get("times"),
+                bool(o.get("levelSegments")),
+            )
         ]
     folder = Path(o.get("output") or DATA / "Outputs")
     fmt = o.get("fmt", "wav")

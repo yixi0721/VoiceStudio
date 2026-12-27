@@ -101,6 +101,11 @@ export const expDefaults = {
   gain: 0,
   gap: 0.3,
   norm: false,
+  highpass: false,
+  deess: false,
+  comp: false,
+  room: false,
+  levelSegments: false,
 };
 export const s: any = {
   page: 0,
@@ -930,7 +935,19 @@ export async function generate(text = s.draft, o = s.tts, row = null) {
       return;
     }
   }
-  const signature = JSON.stringify([text, params, voice, u.service.fast]);
+  const activeLexicon =
+    s.lexiconOpt?.enabled !== false
+      ? (s.lexicon || []).filter((r) => r?.enabled !== false && r?.from)
+      : [];
+  const lexOpt = s.lexiconOpt || {};
+  const signature = JSON.stringify([
+    text,
+    params,
+    voice,
+    u.service.fast,
+    activeLexicon,
+    lexOpt,
+  ]);
   const hit = o.cache && s.history.find((x) => x.signature === signature);
   if (hit) await checkHistoryFiles([hit.path]);
   if (u.busy || (!row && u.running)) return;
@@ -945,7 +962,14 @@ export async function generate(text = s.draft, o = s.tts, row = null) {
     return hit;
   }
   return task(
-    { op: "tts", ...params, text, voice: clone(voice) },
+    {
+      op: "tts",
+      ...params,
+      text,
+      voice: clone(voice),
+      lexiconRules: activeLexicon,
+      lexiconOpt: clone(lexOpt),
+    },
     "生成语音",
     async (r) => {
       const rec = {

@@ -171,29 +171,101 @@ def wav(p, start=0, end=None, channels=1, rate=32000, folder=CACHE):
     return out
 
 
-def join(files, out, gap=0, times=None):
+def _atempo_chain(factor: float) -> str:
+    """Build chained FFmpeg atempo filters (each stage in [0.5, 2.0])."""
+    stages = []
+    rem = float(factor)
+    while rem > 2.0:
+        stages.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5:
+        stages.append("atempo=0.5")
+        rem /= 0.5
+    stages.append(f"atempo={rem:.5f}")
+    return ",".join(stages)
+
+
+def _apply_edge_fade(a, sr: int, fade_ms: float = 3.0):
+    import numpy as np
+
+    n = min(round(sr * fade_ms / 1000.0), len(a) // 4)
+    if n > 1:
+        a = a.copy()
+        ramp = np.sin(np.linspace(0, np.pi / 2, n + 1)[1:], dtype="float32") ** 2
+        a[:n] *= ramp
+        a[-n:] *= ramp[::-1]
+    return a
+
+
+def join(files, out, gap=0, times=None, level_segments=False):
     import soundfile as sf
     import numpy as np
 
-    with sf.SoundFile(str(out), "w", sf.info(str(files[0])).samplerate, 1) as dest:
-        for i, path in enumerate(files):
-            a, sr = sf.read(str(path), always_2d=True, dtype="float32")
-            a = a.mean(1)
-            if sr != dest.samplerate:
-                from scipy.signal import resample_poly
+    target_sr = sf.info(str(files[0])).samplerate
+    segments = []
+    rms_values = []
+    for path in files:
+        a, sr = sf.read(str(path), always_2d=True, dtype="float32")
+        a = a.mean(1)
+        if sr != target_sr:
+            from scipy.signal import resample_poly
 
-                a = resample_poly(a, dest.samplerate, sr)
+            a = resample_poly(a, target_sr, sr).astype("float32")
+        rms = float(np.sqrt(np.mean(a * a))) if len(a) else 0.0
+        if rms > 1e-4:
+            rms_values.append(rms)
+        segments.append((path, a, rms))
+
+    median_rms = float(np.median(rms_values)) if (level_segments and rms_values) else 0.0
+
+    with sf.SoundFile(str(out), "w", target_sr, 1) as dest:
+        for i, (path, a, rms) in enumerate(segments):
+            if median_rms > 0 and rms > 1e-4:
+                gain = float(np.clip(median_rms / rms, 0.5, 2.0))
+                peak = float(np.max(np.abs(a))) * gain
+                if peak > 0.98:
+                    gain *= 0.98 / peak
+                a = a * gain
             pad = int(float(gap) * dest.samplerate) if i else 0
             if times:
                 start, end = times[i]
                 pad = max(0, int(start * dest.samplerate) - dest.tell())
                 size = max(1, int((end - start) * dest.samplerate))
                 if len(a) > size:
-                    import librosa
+                    ratio = len(a) / float(size)
+                    stretched = None
+                    if 0.5 <= ratio <= 8.0:
+                        tmp_in = unique(CACHE, ident(), "wav")
+                        tmp_out = unique(CACHE, ident(), "wav")
+                        try:
+                            sf.write(str(tmp_in), a, dest.samplerate)
+                            ff(
+                                "-i",
+                                tmp_in,
+                                "-af",
+                                _atempo_chain(ratio),
+                                "-ar",
+                                dest.samplerate,
+                                "-ac",
+                                1,
+                                tmp_out,
+                            )
+                            s_arr, _ = sf.read(str(tmp_out), always_2d=True, dtype="float32")
+                            stretched = s_arr.mean(1)[:size]
+                        except Exception:
+                            stretched = None
+                        finally:
+                            tmp_in.unlink(missing_ok=True)
+                            tmp_out.unlink(missing_ok=True)
+                    if stretched is not None and len(stretched) > 0:
+                        a = stretched
+                    else:
+                        import librosa
 
-                    a = librosa.effects.time_stretch(a, rate=len(a) / size)[:size]
+                        a = librosa.effects.time_stretch(a, rate=ratio)[:size]
                 if i == len(files) - 1 and size > len(a):
                     a = np.pad(a, (0, size - len(a)))
+            a = _apply_edge_fade(a, dest.samplerate, 3.0)
             check(0 <= pad < dest.samplerate * 3600, "间隔过长")
             while pad > 0:
                 n = min(pad, dest.samplerate * 30)

@@ -36,7 +36,21 @@ def target(o):
 
 
 def generate(o):
-    plan = None if o.get("loadOnly") else parse(o["text"], o["speed"])
+    raw_text = o.get("text", "")
+    lex_meta = {}
+    if not o.get("loadOnly") and (o.get("lexiconRules") or o.get("lexiconOpt")):
+        from lexicon import apply_lexicon
+
+        applied = apply_lexicon(
+            raw_text,
+            o.get("lexiconRules") or [],
+            o.get("lexiconOpt") or {},
+            o.get("lang", ""),
+        )
+        raw_text = applied["text"]
+        if applied["changed"]:
+            lex_meta["lexiconHits"] = applied["hits"]
+    plan = None if o.get("loadOnly") else parse(raw_text, o["speed"])
     if plan and o.get("freeze"):
         raise ValueError("使用停顿或局部语速时，请先关闭复用上次语义")
     from gradio_client import handle_file
@@ -72,7 +86,7 @@ def generate(o):
     lang = o["lang"]
     prompt = o.get("refLang") or voice["lang"]
     steps = o["steps"]
-    parts = [] if plan else legacy_lines(o["text"])
+    parts = [] if plan else legacy_lines(raw_text)
 
     def render(t, speed, continuous=False):
         cut = "不切" if continuous else o["cut"]
@@ -130,7 +144,7 @@ def generate(o):
         time.strftime("%Y%m%d-%H%M%S") + "-" + ident()[:5],
         "wav",
     )
-    metadata = {}
+    metadata = dict(lex_meta)
     if plan:
         from rhythm import compose
 

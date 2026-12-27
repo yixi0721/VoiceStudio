@@ -71,6 +71,11 @@ import {
   importVoiceoverProject,
 } from "./store";
 import {
+  previewLexicon,
+  parseLexiconImport,
+  formatLexiconExport,
+} from "./lexicon";
+import {
   Icon,
   Box,
   Actions,
@@ -93,6 +98,151 @@ function saveProject() {
   update();
 }
 export function ExtraDialogs() {
+  if (u.modal === "发音词典") {
+    const rules = s.lexicon || [];
+    const opt = s.lexiconOpt || {};
+    u.lexDraft ??= { from: "", to: "", regex: false };
+    const sampleText =
+      (s.page === 1 ? s.queue[u.qIndex]?.text : s.draft) ||
+      "示例：2026年银行存款利率上调1.5%，【停顿0.4秒】我们继续前行。";
+    const preview = previewLexicon(sampleText, rules, opt, s.tts.lang);
+    return (
+      <>
+        <Box>
+          <Field o={opt} k="enabled" name="启用自定义发音词典" />
+          <Field o={opt} k="normalizeNumbers" name="中文数字与年份读法规范化" />
+          <Field o={opt} k="cleanMarkdown" name="自动清理 Markdown 与链接符号" />
+          <Field o={opt} k="cleanStage" name="忽略括号内动作提示（保留停顿标记）" />
+        </Box>
+        <Row style={{ marginTop: 10 }}>
+          <input
+            className="flex"
+            placeholder="原词或正则（如：银行）"
+            value={u.lexDraft.from}
+            onChange={(e) => {
+              u.lexDraft.from = e.target.value;
+              view();
+            }}
+          />
+          <input
+            className="flex"
+            placeholder="合成读音（如：银航）"
+            value={u.lexDraft.to}
+            onChange={(e) => {
+              u.lexDraft.to = e.target.value;
+              view();
+            }}
+          />
+          <label className="inline" style={{ fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={!!u.lexDraft.regex}
+              onChange={(e) => {
+                u.lexDraft.regex = e.target.checked;
+                view();
+              }}
+            />
+            正则
+          </label>
+          <button
+            className="outline"
+            disabled={!u.lexDraft.from.trim()}
+            onClick={() => {
+              s.lexicon = [
+                {
+                  id: uid(),
+                  from: u.lexDraft.from.trim(),
+                  to: u.lexDraft.to,
+                  regex: !!u.lexDraft.regex,
+                  lang: "",
+                  enabled: true,
+                },
+                ...rules,
+              ];
+              u.lexDraft = { from: "", to: "", regex: false };
+              update("lexicon");
+            }}
+          >
+            <Plus />
+            添加
+          </button>
+        </Row>
+        <div className="scroll" style={{ maxHeight: "28vh", marginTop: 8 }}>
+          {rules.map((r, idx) => (
+            <div className="line" key={r.id || idx}>
+              <input
+                type="checkbox"
+                checked={r.enabled !== false}
+                onChange={(e) => {
+                  r.enabled = e.target.checked;
+                  update("lexicon");
+                }}
+              />
+              <div className="flex">
+                <b>
+                  {r.from} → {r.to || "（删除）"}
+                </b>
+                {r.regex && <small>正则表达式</small>}
+              </div>
+              <Icon
+                i={Trash2}
+                label="删除词条"
+                on={() => {
+                  s.lexicon = rules.filter((x) => x !== r);
+                  update("lexicon");
+                }}
+              />
+            </div>
+          ))}
+          {!rules.length && (
+            <small style={{ padding: "8px 2px" }}>
+              暂无自定义词条。原展示文案与字幕保持不变，仅在送入合成引擎前替换读音。
+            </small>
+          )}
+        </div>
+        {preview.error ? (
+          <small className="error">{preview.error}</small>
+        ) : (
+          <pre style={{ maxHeight: 96, overflow: "auto", margin: "8px 0 0" }}>
+            {preview.text.slice(0, 260)}
+          </pre>
+        )}
+        <Actions>
+          <button
+            onClick={async () => {
+              const f = await pick("text");
+              if (!f) return;
+              const imported = parseLexiconImport(await call("read", f), uid);
+              if (!imported.length) throw Error("未识别到有效词条（格式：原词=读音）");
+              s.lexicon = [...imported, ...rules];
+              update("lexicon");
+              toast("已导入 " + imported.length + " 条发音规则");
+            }}
+          >
+            <Upload />
+            导入词典
+          </button>
+          <button
+            disabled={!rules.length}
+            onClick={async () => {
+              const saved = await call("saveText", {
+                text: formatLexiconExport(rules),
+                ext: "txt",
+              });
+              if (saved) toast("词典已导出");
+            }}
+          >
+            <Download />
+            导出 TXT
+          </button>
+          <button className="primary" onClick={() => modal("")}>
+            <Check />
+            完成
+          </button>
+        </Actions>
+      </>
+    );
+  }
   if (u.modal === "配音工程") {
     const projects = s.voiceoverProjects || [];
     return (
