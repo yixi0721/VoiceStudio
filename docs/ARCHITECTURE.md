@@ -9,7 +9,7 @@
 |模块|职责|
 |---|---|
 |src/main.cjs、preload.cjs|单实例、托盘、窗口记忆、导航限制、沙箱隔离和 IPC。渲染器没有 Node 权限|
-|src/host.cjs、storage.cjs、local-api.cjs|多表 SQLite WAL 存储与增量切片保存、环境与 FFmpeg 自动探测、常驻 NDJSON Python Sidecar 调度、文件保护及默认关闭的 127.0.0.1 受控 OpenAI 兼容 API|
+|src/host.cjs、storage.cjs、downloader.cjs、zip-safe.cjs、local-api.cjs|多表 SQLite WAL 存储与增量切片保存、受控主进程模型下载队列（.part 断点续传、SHA-256 校验、HF 镜像与安全 ZIP 解包）、环境自动探测、常驻 NDJSON Python Sidecar 调度、文件保护及默认关闭的 127.0.0.1 受控 OpenAI 兼容 API|
 |src/store.ts、lexicon.ts、subtitles.ts|跨页面状态、脏切片持久化、多配音工程、发音词典预览、多候选抽卡切换及反向 SRT 字幕生成|
 |src/index.tsx、ui.css、widgets.tsx|三栏布局、标题栏、主题、字段与弹窗|
 |src/interaction.tsx、motion.css|主题与系统设置、导航高亮、专注、快捷键、音色快选、生成状态、材质和动效变量|
@@ -60,7 +60,7 @@ SQLite 位于 Data\Database\studio.db。1.3 起由 `storage.cjs` 自动将历史
 
 使用 -SkipInstaller 可只重建 dist。完整程序必须同时保留 dist 下的运行时文件、Backend 和 resources。正式安装包在 outputs\VoiceStudio-Setup.exe。更新时先退出托盘内的声屿。不要把 dist\Data 或 QA 钩子复制到正式安装位置。安装器没有 UninstallDelete 数据规则，默认保留 Data。卸载走 Windows 已安装的应用。
 
-额外音频模型不随小型安装包分发。在已取得许可的前提下，可用以下命令在新环境恢复对应模型。脚本按服务清单校验每个文件，临时文件为 .part。
+额外音频模型与第三方角色权重不随小型安装包分发。1.4 起可在「模型训练 → 模型管理 → 下载模型」（或官方增强模型折叠栏）中直接粘贴 Hugging Face（支持一键切换 `hf-mirror.com`）、ModelScope、GitHub Release 或 HTTPS 直链，预览清单并自定义保存目录与校验磁盘剩余空间后在后台断点续传下载；仍保留命令行离线恢复脚本：
 
 ~~~powershell
 python -X utf8 scripts/models.py '<安装目录>\Data\Models\Audio'

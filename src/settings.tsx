@@ -20,6 +20,8 @@ import {
   Check,
   ChevronRight,
   Play,
+  Pause,
+  X,
   Power,
   Server,
   Monitor,
@@ -35,6 +37,8 @@ import {
   FolderInput,
   HardDrive,
   DatabaseBackup,
+  Search,
+  Sparkles,
 } from "lucide-react";
 import {
   s,
@@ -69,6 +73,13 @@ import {
   deleteVoiceoverProject,
   exportVoiceoverProject,
   importVoiceoverProject,
+  formatBytes,
+  openModelDownloader,
+  inspectDownloadUrl,
+  refreshDownloadDisk,
+  importLocalCharacterPack,
+  createVoiceFromCharacterPack,
+  error,
 } from "./store";
 import {
   previewLexicon,
@@ -84,6 +95,7 @@ import {
   Row,
   Dir,
   Listen,
+  ConfirmBody,
   confirmAction,
 } from "./widgets";
 const sys = ["外观", "推理", "服务", "文件", "系统", "关于"],
@@ -99,6 +111,254 @@ function saveProject() {
   update();
 }
 export function ExtraDialogs() {
+  if (u.modal === "下载模型") {
+    const manifest = u.dlManifest;
+    const files: any[] = manifest?.files || [];
+    const selectedBytes = files
+      .filter((f) => f.selected)
+      .reduce((acc, f) => acc + (Number(f.size) || 0), 0);
+    const freeBytes = Number(u.dlDisk?.freeBytes || 0);
+    const hasZip = files.some(
+      (f) => f.selected && String(f.relPath || "").toLowerCase().endsWith(".zip"),
+    );
+    const neededBytes =
+      Math.round(selectedBytes * (hasZip ? 2.05 : 1.05)) + 64 * 1024 * 1024;
+    const lowSpace =
+      freeBytes > 0 && selectedBytes > 0 && freeBytes < neededBytes;
+
+    return (
+      <>
+        <Row>
+          <input
+            className="flex"
+            placeholder="粘贴 Hugging Face、ModelScope、GitHub Release 或 HTTPS 直链…"
+            value={u.dlUrl || ""}
+            onChange={(e) => {
+              u.dlUrl = e.target.value;
+              view();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void inspectDownloadUrl();
+              }
+            }}
+          />
+          <button
+            className="outline"
+            disabled={!u.dlUrl?.trim() || !!u.dlInspecting}
+            onClick={() => void inspectDownloadUrl()}
+          >
+            <Search />
+            {u.dlInspecting ? "读取中…" : "读取清单"}
+          </button>
+        </Row>
+        <Box>
+          <button
+            className="field dir"
+            title={u.dlDir}
+            onClick={async () => {
+              const picked = await pick("folder");
+              if (!picked) return;
+              u.dlDir = picked;
+              if (u.dlRememberDir !== false) {
+                set(s.opt, "downloadDir", picked);
+              }
+              await refreshDownloadDisk(picked);
+            }}
+          >
+            <span>下载位置</span>
+            <small>
+              {u.dlDir || "选择文件夹"}
+              {freeBytes > 0 ? ` · 可用 ${formatBytes(freeBytes)}` : ""}
+            </small>
+            <FolderOpen size={15} />
+          </button>
+          <Field
+            name="记住为默认模型下载目录"
+            type="check"
+            o={u}
+            k="dlRememberDir"
+            on={(val: boolean) => {
+              u.dlRememberDir = val;
+              if (val && u.dlDir) set(s.opt, "downloadDir", u.dlDir);
+              else view();
+            }}
+          />
+          <Field
+            name="使用 Hugging Face 国内镜像（hf-mirror.com）"
+            type="check"
+            o={s.opt}
+            k="hfMirror"
+          />
+        </Box>
+        <Fold name="网络代理与访问令牌（受限仓库可选）">
+          <Field
+            name="本地代理"
+            o={s.opt}
+            k="downloadProxy"
+            placeholder="如 http://127.0.0.1:7890"
+          />
+          <label className="field">
+            <span>Access Token</span>
+            <input
+              type="password"
+              placeholder="HF / ModelScope 令牌（仅本次会话）"
+              value={u.dlToken || ""}
+              onChange={(e) => {
+                u.dlToken = e.target.value;
+                view();
+              }}
+            />
+          </label>
+        </Fold>
+        {u.dlError && <p className="error">{u.dlError}</p>}
+        {manifest && (
+          <>
+            <Row style={{ marginTop: 8 }}>
+              <div className="inline">
+                <b>{manifest.title}</b>
+                <small>
+                  已选 {files.filter((f) => f.selected).length}/{files.length} 个文件 ·{" "}
+                  {selectedBytes > 0 ? formatBytes(selectedBytes) : "按实际大小下载"}
+                </small>
+              </div>
+              <button
+                onClick={() => {
+                  const allChecked = files.every((f) => f.selected);
+                  files.forEach((f) => (f.selected = !allChecked));
+                  view();
+                }}
+              >
+                {files.every((f) => f.selected) ? "取消全选" : "全选"}
+              </button>
+            </Row>
+            <div className="scroll" style={{ maxHeight: "26vh" }}>
+              {files.map((f, idx) => (
+                <div className="line" key={f.relPath || idx}>
+                  <input
+                    type="checkbox"
+                    checked={!!f.selected}
+                    onChange={(e) => {
+                      f.selected = e.target.checked;
+                      view();
+                    }}
+                  />
+                  <div className="flex">
+                    <b title={f.relPath}>{f.relPath}</b>
+                    <small>
+                      {f.size ? formatBytes(f.size) : "直链文件"}
+                      {f.sha256 ? " · SHA-256 校验" : ""}
+                    </small>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {lowSpace && (
+              <p className="error">
+                目标磁盘可用空间不足（需预留约 {formatBytes(neededBytes)}，当前剩余{" "}
+                {formatBytes(freeBytes)}），请更换保存盘符。
+              </p>
+            )}
+          </>
+        )}
+        <Actions>
+          <button
+            className="primary"
+            disabled={
+              !manifest ||
+              !files.some((f) => f.selected) ||
+              lowSpace
+            }
+            onClick={async () => {
+              try {
+                if (u.dlRememberDir !== false && u.dlDir) {
+                  s.opt.downloadDir = u.dlDir;
+                  update("core");
+                }
+                await call("downloadStart", {
+                  title: manifest.title,
+                  targetDir: u.dlDir,
+                  subfolderName: manifest.subfolderName || "",
+                  files: files.filter((f) => f.selected),
+                  presetId: manifest.presetId || "",
+                  toolKey: manifest.toolKey || "",
+                  autoUnpack: true,
+                  token: u.dlToken || "",
+                  proxy: s.opt.downloadProxy || "",
+                });
+                modal("");
+                if (s.page !== 10) page(10);
+                toast(`已加入后台下载队列：${manifest.title}`);
+              } catch (e) {
+                error(e);
+              }
+            }}
+          >
+            <Download />
+            开始后台下载
+          </button>
+        </Actions>
+      </>
+    );
+  }
+  if (u.modal === "移除模型") {
+    const w = u.removingModel;
+    if (!w) return null;
+    const canRecycle =
+      !loaded(w) &&
+      w.origin !== "预训练" &&
+      (!!w.downloadedByStudio || w.path.startsWith(path("Models") + "\\"));
+    return (
+      <ConfirmBody
+        icon={<Package />}
+        subject={w.name}
+        hint={w.path}
+        meta={`${w.kind} · ${title(w.version)} · ${(w.size / 1048576).toFixed(1)} MB`}
+        note={
+          u.recycleModelFile && canRecycle
+            ? "将该模型权重文件移入系统回收站，并取消列表登记，不影响同目录其他文件。"
+            : "默认仅从声屿模型列表中移除登记，磁盘上的权重文件会保留。"
+        }
+        danger={!!(u.recycleModelFile && canRecycle)}
+        action={u.recycleModelFile && canRecycle ? "移除并回收文件" : "仅移除登记"}
+        onConfirm={async () => {
+          try {
+            if (u.recycleModelFile && canRecycle) {
+              if (loaded(w)) return toast("请先释放已加载到显存的模型");
+              await call("trash", w.path);
+            }
+            s.models = (s.models || []).filter((x: any) => x.path !== w.path);
+            if (u.model?.path === w.path) u.model = null;
+            modal("");
+            refresh();
+            update("core");
+            toast(
+              u.recycleModelFile && canRecycle
+                ? "已移除登记并将模型移入回收站"
+                : "已移除模型登记",
+            );
+          } catch (e) {
+            error(e);
+          }
+        }}
+      >
+        {canRecycle && (
+          <label className="field check">
+            <span>同时将该模型文件移入回收站</span>
+            <input
+              type="checkbox"
+              checked={!!u.recycleModelFile}
+              onChange={(e) => {
+                u.recycleModelFile = e.target.checked;
+                view();
+              }}
+            />
+          </label>
+        )}
+      </ConfirmBody>
+    );
+  }
   if (u.modal === "权重对比试听") {
     const allWeights = [...s.models, ...u.models];
     const kind = u.evalKind || "SoVITS";
@@ -534,27 +794,37 @@ export function ExtraDialogs() {
         ))}
       </>
     );
-  if (u.modal === "导入权重")
+  if (u.modal === "导入权重") {
+    const isZip = /\.zip$/i.test(u.importPath || "");
     return (
       <>
-        <p>仅导入可信来源的权重。模型加载会使用原版 PyTorch 反序列化。</p>
-        <Dir o={u} k="importPath" type="weight" name="模型文件" />
-        <Field name="GPT 所属版本" o={u} k="modelV" list={versions} />
+        <p>
+          支持导入单个 `.pth` / `.ckpt` 权重或含参考音频的 `.zip` 角色包。仅导入可信来源的模型。
+        </p>
+        <Dir o={u} k="importPath" type="pack" name="权重或压缩包" />
+        {!isZip && /\.ckpt$/i.test(u.importPath || "") && (
+          <Field name="GPT 所属版本" o={u} k="modelV" list={versions} />
+        )}
         <Actions>
           <button
             className="primary"
             disabled={!u.importPath}
             onClick={async () => {
+              if (isZip) {
+                modal("");
+                await importLocalCharacterPack(u.importPath);
+                return;
+              }
               const w = await call("run", {
                 op: "inspect",
                 path: u.importPath,
                 version: u.modelV,
               });
-              if (!s.models.some((x) => x.path === w.path)) s.models.push(w);
+              if (!s.models.some((x: any) => x.path === w.path)) s.models.push(w);
               u.model = w;
               modal("");
-              update();
-              toast("已登记。新增权重需重启声屿引擎。");
+              update("core");
+              toast("已登记。新增权重可在右侧点击加载并选用。");
             }}
           >
             导入
@@ -562,6 +832,7 @@ export function ExtraDialogs() {
         </Actions>
       </>
     );
+  }
   return null;
 }
 function apply(w) {
@@ -581,10 +852,41 @@ function loaded(w) {
     (w.origin === "预训练" ? "不训练直接推" + w.version + "底模！" : w.path)
   );
 }
+async function loadDownloadedWeightsNow(weights: any[]) {
+  if (!weights?.length) return;
+  if (blocked()) return toast("请等待当前推理或训练任务完成后再切换");
+  const sov = weights.find((w) => w.kind === "SoVITS");
+  const gpt = weights.find((w) => w.kind === "GPT");
+  if (sov) apply(sov);
+  if (gpt) {
+    if (!sov) apply(gpt);
+    else {
+      s.tts.gpt = gpt.path;
+      update("core");
+    }
+  }
+  await save();
+  if (u.service.online && !u.service.owned) {
+    const targetName = (sov || gpt).name;
+    if (!(await useStudioForWeight(targetName))) return;
+  } else if (
+    !u.service.online ||
+    (u.service.owned &&
+      weights.some((w) => !u.service.choices?.flat()?.includes(w.path)))
+  ) {
+    await service("restart");
+  }
+  await task({ ...s.tts, op: "tts", loadOnly: true }, "切换下载权重", () =>
+    toast("新下载的模型已加载就绪"),
+  );
+}
+
 export function Models() {
   const list = [...s.models, ...u.models].filter(
     (w) => !u.favOnly || s.stars.includes(w.path),
   );
+  const downloads: any[] = u.downloads || [];
+  const presets: any[] = u.presets || [];
   return (
     <div className="pad">
       <Row>
@@ -618,11 +920,156 @@ export function Models() {
             className="outline"
             onClick={() => modal("导入权重", { importPath: "", modelV: "v2" })}
           >
-            <Plus />
-            导入权重
+            <Upload />
+            导入本地
+          </button>
+          <button className="primary" onClick={() => openModelDownloader()}>
+            <Download />
+            下载模型
           </button>
         </div>
       </Row>
+      {downloads.length > 0 && (
+        <Box cls="downloadQueue">
+          {downloads.map((job) => {
+            const pct =
+              job.totalBytes > 0
+                ? Math.min(100, Math.round((job.downloadedBytes / job.totalBytes) * 100))
+                : job.status === "completed"
+                  ? 100
+                  : 0;
+            return (
+              <div className="downloadItem" key={job.id}>
+                <Row>
+                  <div className="flex">
+                    <b>{job.title}</b>
+                    <small>
+                      {job.status === "downloading"
+                        ? `${pct}% · ${formatBytes(job.downloadedBytes)} / ${job.totalBytes ? formatBytes(job.totalBytes) : "未知"} · ${formatBytes(job.speedBps)}/s`
+                        : job.status === "paused"
+                          ? `已暂停 · ${formatBytes(job.downloadedBytes)}`
+                          : job.status === "queued"
+                            ? "排队等待下载…"
+                            : job.status === "completed"
+                              ? `下载完成 · 保存在 ${job.targetDir}`
+                              : `失败：${job.error}`}
+                    </small>
+                  </div>
+                  <div className="inline">
+                    {job.status === "downloading" || job.status === "queued" ? (
+                      <Icon
+                        i={Pause}
+                        label="暂停下载"
+                        on={() =>
+                          call("downloadControl", { action: "pause", id: job.id })
+                        }
+                      />
+                    ) : null}
+                    {(job.status === "paused" || job.status === "error") && (
+                      <Icon
+                        i={Play}
+                        label="继续断点续传"
+                        on={() =>
+                          call("downloadControl", { action: "resume", id: job.id })
+                        }
+                      />
+                    )}
+                    {job.status === "completed" &&
+                      job.summary?.weights?.length > 0 && (
+                        <button
+                          className="outline"
+                          disabled={blocked()}
+                          style={{ minHeight: 29, padding: "0 11px", fontSize: 12.5 }}
+                          onClick={() =>
+                            void loadDownloadedWeightsNow(job.summary.weights)
+                          }
+                        >
+                          立即加载选用
+                        </button>
+                      )}
+                    {job.status === "completed" &&
+                      job.summary?.characterPack?.refs?.length > 0 && (
+                        <button
+                          className="outline"
+                          style={{ minHeight: 29, padding: "0 11px", fontSize: 12.5 }}
+                          onClick={() =>
+                            void createVoiceFromCharacterPack(
+                              job.summary.characterPack,
+                            )
+                          }
+                        >
+                          <Sparkles size={14} />
+                          一键建音色
+                        </button>
+                      )}
+                    <Icon
+                      i={FolderOpen}
+                      label="打开保存目录"
+                      on={() => call("open", job.targetDir)}
+                    />
+                    <Icon
+                      i={X}
+                      label={job.status === "completed" ? "关闭记录" : "取消下载"}
+                      on={() =>
+                        call("downloadControl", {
+                          action:
+                            job.status === "completed" ? "remove" : "cancel",
+                          id: job.id,
+                        })
+                      }
+                    />
+                  </div>
+                </Row>
+                {(job.status === "downloading" || job.status === "paused") && (
+                  <meter
+                    className="dlMeter"
+                    min={0}
+                    max={100}
+                    value={pct}
+                    aria-label={job.title + " 下载进度"}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </Box>
+      )}
+      {presets.length > 0 && (
+        <Fold name="官方增强音频模型（离线识别 / 自然停顿对齐 / 降噪）">
+          {presets.map((pr) => {
+            const installedDir = u.audioModels?.[pr.toolKey];
+            return (
+              <div className="line" key={pr.id}>
+                <div className="flex">
+                  <b>
+                    {pr.title} <small style={{ display: "inline" }}>· {pr.approxSize}</small>
+                  </b>
+                  <small>{pr.desc}</small>
+                </div>
+                {installedDir ? (
+                  <div className="inline">
+                    <small className="current">已就绪</small>
+                    <Icon
+                      i={FolderOpen}
+                      label="打开模型目录"
+                      on={() => call("open", installedDir)}
+                    />
+                  </div>
+                ) : (
+                  <button
+                    className="outline"
+                    style={{ minHeight: 30, padding: "0 12px", fontSize: 12.5 }}
+                    onClick={() => openModelDownloader(pr.id)}
+                  >
+                    <Download size={14} />
+                    一键获取
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </Fold>
+      )}
       {list.slice(0, u.limit).map((w, i) => (
         <div
           tabIndex={0}
@@ -733,30 +1180,19 @@ export function ModelsSide() {
               加载并选用
             </button>
           </Box>
-          {w.origin === "导入" && (
+          {(w.origin === "导入" || w.origin === "下载") && (
             <button
-              onClick={async () => {
-                if (
-                  await confirmAction({
-                    title: "移除模型登记",
-                    icon: <Package />,
-                    subject: w.name,
-                    hint: w.path,
-                    meta: w.kind + " · " + title(w.version),
-                    note: "仅从模型列表中移除，原始权重文件会保留。",
-                    action: "移除登记",
-                  })
-                ) {
-                  s.models = s.models.filter((x) => x.path !== w.path);
-                  u.model = null;
-                  update();
-                }
-              }}
+              onClick={() =>
+                modal("移除模型", {
+                  removingModel: w,
+                  recycleModelFile: false,
+                })
+              }
             >
-              移除登记
+              移除模型登记
             </button>
           )}
-          {w.origin !== "预训练" &&
+          {w.origin === "微调" &&
             w.path.startsWith(path("Models") + "\\") && (
               <button
                 disabled={loaded(w)}
@@ -809,6 +1245,9 @@ const configKeys = [
   "externalModel",
   "localApiPort",
   "groupBatchWeights",
+  "downloadDir",
+  "hfMirror",
+  "downloadProxy",
 ];
 export function SettingsPage() {
   let o = s.opt,
@@ -1093,6 +1532,7 @@ export function SettingsPage() {
               ["output", "配音输出"],
               ["training", "训练数据"],
               ["models", "训练权重"],
+              ["downloadDir", "模型下载"],
             ].map(([k, n]) => (
               <Dir key={k} name={n + "目录"} o={o} k={k} />
             ))}
@@ -1276,7 +1716,7 @@ export function SettingsPage() {
         )}
         {u.mainTab === 5 && (
           <>
-            <h2>声屿 VoiceStudio 1.3.0</h2>
+            <h2>声屿 VoiceStudio 1.4.0</h2>
             <p>
               GPT-SoVITS V5 · {u.gpu[0]} · {u.gpu[2]} MiB
             </p>

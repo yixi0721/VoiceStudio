@@ -181,6 +181,11 @@ export const s: any = {
     release: true,
     fmt: "wav",
     autoAsr: true,
+    downloadDir: "",
+    hfMirror: true,
+    hfMirrorUrl: "https://hf-mirror.com",
+    downloadProxy: "",
+    frcrnDir: "",
   },
   batchText: "",
 };
@@ -216,6 +221,9 @@ export const u: any = {
   hidden: false,
   ready: false,
   stage: "idle",
+  downloads: [],
+  presets: [],
+  defaultDownloadDir: "",
 };
 let version = 0,
   listeners = new Set<() => void>(),
@@ -1029,6 +1037,169 @@ export async function generate(text = s.draft, o = s.tts, row = null) {
     !row && o === s.tts ? () => generate() : undefined,
   );
 }
+export function formatBytes(bytes = 0) {
+  const n = Number(bytes) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return Math.round(n / 1024) + " KB";
+  return n + " B";
+}
+
+export function applyDownloadCompletion(summary: any) {
+  if (!summary) return;
+  if (summary.kind === "audioTool" && summary.toolKey && summary.targetDir) {
+    const { toolKey, targetDir, title } = summary;
+    u.audioModels = { ...(u.audioModels || {}), [toolKey]: targetDir };
+    if (toolKey === "FRCRN") {
+      s.opt.frcrnDir = targetDir;
+      const parent = targetDir.replace(/[\\/][^\\/]+$/, "");
+      if (parent) s.media.audioRoot = parent;
+    } else {
+      s.asr[toolKey] = targetDir;
+      if (
+        s.asr.asr === toolKey ||
+        (s.asr.asr === "Faster Whisper" && s.asr.size === toolKey)
+      ) {
+        s.asr.asrDir = targetDir;
+      }
+      if (toolKey === "large-v3-turbo") {
+        u.diagnostics = { ...(u.diagnostics || {}), alignmentDir: targetDir };
+      }
+    }
+    update("core");
+    toast(`${title || toolKey} 下载完成，已自动绑定路径生效`);
+    return;
+  }
+
+  if (Array.isArray(summary.weights) && summary.weights.length > 0) {
+    const existingPaths = new Set((s.models || []).map((x: any) => x.path));
+    for (const w of summary.weights) {
+      if (!existingPaths.has(w.path)) {
+        s.models.unshift(w);
+        existingPaths.add(w.path);
+      }
+    }
+    u.model = summary.weights[0];
+    update("core");
+    toast(
+      `已下载并登记 ${summary.weights.length} 个权重` +
+        (summary.characterPack?.refs?.length ? "（含参考音频，可一键建音色）" : ""),
+    );
+  } else if (summary.characterPack?.refs?.length) {
+    toast(`已解包角色参考音频：${summary.title}`);
+  }
+}
+
+export async function refreshDownloadDisk(dir?: string) {
+  const target = dir || u.dlDir || s.opt.downloadDir || u.defaultDownloadDir;
+  if (!target) return;
+  try {
+    u.dlDisk = await call("downloadDisk", target);
+    view();
+  } catch {}
+}
+
+export async function inspectDownloadUrl(overrideUrl?: string) {
+  const rawUrl = (overrideUrl ?? u.dlUrl ?? "").trim();
+  if (!rawUrl || u.dlInspecting) return;
+  u.dlInspecting = true;
+  u.dlError = "";
+  u.dlManifest = null;
+  view();
+  try {
+    const targetDir = u.dlDir || s.opt.downloadDir || u.defaultDownloadDir;
+    const manifest = await call("downloadInspect", {
+      url: rawUrl,
+      targetDir,
+      hfMirror: !!s.opt.hfMirror,
+      hfMirrorUrl: s.opt.hfMirrorUrl || "https://hf-mirror.com",
+      proxy: s.opt.downloadProxy || "",
+      token: u.dlToken || "",
+    });
+    u.dlManifest = manifest;
+    if (manifest.disk) u.dlDisk = { dir: targetDir, ...manifest.disk };
+  } catch (e: any) {
+    u.dlError = String(e?.message || e).replace(
+      /^Error invoking remote method 'studio': (Error: )?/,
+      "",
+    );
+  } finally {
+    u.dlInspecting = false;
+    view();
+  }
+}
+
+export function openModelDownloader(presetUrlOrId = "") {
+  const dir = s.opt.downloadDir || u.defaultDownloadDir || "";
+  if (s.page !== 10) s.page = 10;
+  modal("下载模型", {
+    dlUrl: presetUrlOrId,
+    dlDir: dir,
+    dlRememberDir: true,
+    dlManifest: null,
+    dlError: "",
+    dlInspecting: false,
+  });
+  void refreshDownloadDisk(dir);
+  if (presetUrlOrId) {
+    void inspectDownloadUrl(presetUrlOrId);
+  }
+}
+
+export async function importLocalCharacterPack(zipPath?: string) {
+  const f = zipPath || (await pick("pack"));
+  if (!f) return;
+  if (!/\.zip$/i.test(f)) {
+    modal("导入权重", { importPath: f, modelV: "v2" });
+    return;
+  }
+  try {
+    const targetDir = s.opt.downloadDir || u.defaultDownloadDir || "";
+    const summary = await call("importLocalPack", { path: f, targetDir });
+    applyDownloadCompletion(summary);
+    if (summary?.characterPack?.refs?.length) {
+      await createVoiceFromCharacterPack(summary.characterPack);
+    }
+  } catch (e) {
+    error(e);
+  }
+}
+
+export async function createVoiceFromCharacterPack(pack: any) {
+  if (!pack?.refs?.length) return toast("包内未找到可用的参考音频");
+  const primary =
+    pack.refs.find((r: any) => r.isDefault) || pack.refs[0];
+  const rest = pack.refs.filter((r: any) => r !== primary);
+  const newVoice: any = {
+    id: uid(),
+    name: pack.suggestedName || "新角色",
+    path: primary.path,
+    duration: primary.duration || 5,
+    text: primary.text || "",
+    lang: "中文",
+    category: "下载角色",
+    tags: pack.version ? title(pack.version) : "",
+    memo: "",
+    model: pack.version || "",
+    extra: [],
+    emotions: rest.map((r: any, idx: number) => ({
+      id: uid(),
+      label: r.label || `情绪${idx + 1}`,
+      path: r.path,
+      text: r.text || primary.text || "",
+      lang: "中文",
+    })),
+    fav: true,
+  };
+  s.voices = [newVoice, ...(s.voices || [])];
+  chooseVoice(newVoice, s.tts);
+  if (pack.version) s.tts.version = pack.version;
+  if (pack.sovits) s.tts.sovits = pack.sovits;
+  if (pack.gpt) s.tts.gpt = pack.gpt;
+  update("core", "voices");
+  toast(`已创建角色音色「${newVoice.name}」` + (newVoice.emotions.length ? `（含 ${newVoice.emotions.length} 个情绪槽位）` : ""));
+}
+
 export const exportBox = (items, merge = false) => {
   if (items.length)
     modal("导出音频", {
@@ -1062,6 +1233,12 @@ export async function init() {
   u.diagnostics = b.diagnostics || {};
   u.uvr = b.uvr;
   u.audioModels = b.audioModels;
+  u.presets = b.presets || [];
+  u.downloads = b.downloads || [];
+  u.defaultDownloadDir = b.defaultDownloadDir || "";
+  if (!s.opt.downloadDir && b.defaultDownloadDir) {
+    s.opt.downloadDir = b.defaultDownloadDir;
+  }
   for (let [k, v] of Object.entries(b.audioModels)) s.asr[k] ??= v;
   if (s.asr.asr !== "达摩" && !s.asr.asrDir)
     s.asr.asrDir =
@@ -1092,6 +1269,8 @@ export async function init() {
       return;
     }
     if (m.models) u.models = m.models;
+    if (m.downloads) u.downloads = m.downloads;
+    if (m.downloadCompleted) applyDownloadCompletion(m.downloadCompleted);
     if (m.modelWarning) u.modelWarning = m.modelWarning;
     if (m.service) {
       u.service = m.service;

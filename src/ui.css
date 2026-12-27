@@ -1,3 +1,32 @@
+.downloadQueue {
+  margin-bottom: 14px;
+  padding: 6px 16px;
+}
+.downloadItem {
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.downloadItem + .downloadItem {
+  border-top: 1px solid var(--line);
+}
+.dlMeter {
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  background: var(--track);
+  border: none;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.dlMeter::-webkit-meter-bar {
+  border: 0;
+  background: var(--track);
+}
+.dlMeter::-webkit-meter-optimum-value {
+  background: var(--accent);
+}
 .gpuStatus {
   display: flex;
   gap: 8px;

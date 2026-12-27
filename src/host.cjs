@@ -3,7 +3,16 @@ const { app, dialog, shell } = require("electron"),
   p = require("node:path"),
   { spawn, execFile } = require("node:child_process"),
   { openStorage } = require("./storage.cjs"),
-  { createLocalApiController } = require("./local-api.cjs");
+  { createLocalApiController } = require("./local-api.cjs"),
+  { unpackSafeZip } = require("./zip-safe.cjs"),
+  {
+    PRESET_AUDIO_MODELS,
+    inspectManifest,
+    getDiskSpace,
+    createDownloadManager,
+    quickClassifyWeight,
+    parseReferenceAudioHints,
+  } = require("./downloader.cjs");
 const { randomUUID, randomBytes, createHash } = require("crypto");
 const root = p.dirname(process.execPath),
   loc = p.join(root, "location.json");
@@ -29,6 +38,7 @@ for (const name of [
   "Logs",
 ])
   fs.mkdirSync(p.join(data, name), { recursive: true });
+fs.mkdirSync(p.join(data, "Models", "Downloads"), { recursive: true });
 const logPath = p.join(data, "Logs", "studio.log");
 function log(s) {
   fs.appendFileSync(logPath, s + "\n");
@@ -574,6 +584,7 @@ const types = {
   text: ["txt", "csv", "srt", "list", "json", "jsonl"],
   image: ["png", "jpg", "jpeg", "webp"],
   weight: ["pth", "ckpt"],
+  pack: ["zip", "pth", "ckpt"],
 };
 const ext = (f) => p.extname(f).toLowerCase().slice(1);
 function local(f) {
@@ -1222,6 +1233,229 @@ function sample() {
     },
   ];
 }
+function readWavDurationFast(filePath) {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const header = Buffer.alloc(64);
+      const bytesRead = fs.readSync(fd, header, 0, 64, 0);
+      if (
+        bytesRead < 44 ||
+        header.toString("ascii", 0, 4) !== "RIFF" ||
+        header.toString("ascii", 8, 12) !== "WAVE"
+      ) {
+        return 0;
+      }
+      let offset = 12;
+      let byteRate = 0;
+      let dataBytes = 0;
+      const statSize = fs.fstatSync(fd).size;
+      while (offset + 8 <= bytesRead) {
+        const id = header.toString("ascii", offset, offset + 4);
+        const chunkSize = header.readUInt32LE(offset + 4);
+        if (id === "fmt " && offset + 20 <= bytesRead) {
+          byteRate = header.readUInt32LE(offset + 16);
+        } else if (id === "data") {
+          dataBytes = chunkSize || Math.max(0, statSize - (offset + 8));
+          break;
+        }
+        offset += 8 + chunkSize + (chunkSize % 2);
+      }
+      if (byteRate > 0 && dataBytes > 0) {
+        return dataBytes / byteRate;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {}
+  return 0;
+}
+
+function detectAudioToolFromDir(targetDir, explicitToolKey = "") {
+  if (explicitToolKey) return { toolKey: explicitToolKey, dir: targetDir };
+  const lowerDir = p.basename(targetDir).toLowerCase();
+  if (
+    fs.existsSync(p.join(targetDir, "pytorch_model.bin")) &&
+    (lowerDir.includes("frcrn") ||
+      (fs.existsSync(p.join(targetDir, "configuration.json")) &&
+        fs
+          .readFileSync(p.join(targetDir, "configuration.json"), "utf8")
+          .toLowerCase()
+          .includes("frcrn")))
+  ) {
+    return { toolKey: "FRCRN", dir: targetDir };
+  }
+  if (
+    fs.existsSync(p.join(targetDir, "model.bin")) &&
+    (fs.existsSync(p.join(targetDir, "config.json")) ||
+      fs.existsSync(p.join(targetDir, "tokenizer.json")))
+  ) {
+    return { toolKey: "large-v3-turbo", dir: targetDir };
+  }
+  if (fs.existsSync(p.join(targetDir, "model.pt"))) {
+    if (lowerDir.includes("nano")) return { toolKey: "Fun-ASR-Nano", dir: targetDir };
+    if (lowerDir.includes("sensevoice")) return { toolKey: "SenseVoice", dir: targetDir };
+  }
+  return null;
+}
+
+async function inspectWeightSafe(filePath, fallbackVersion = "v2") {
+  const quick = quickClassifyWeight(filePath);
+  if (!quick) return null;
+  const engDir = engine();
+  const hasPy = fs.existsSync(p.join(engDir, "runtime", "python.exe"));
+  const guessed = quick.guessedVersion || fallbackVersion || "v2";
+  if (hasPy) {
+    try {
+      const res = await run(
+        { op: "inspect", path: filePath, version: guessed },
+        true,
+      );
+      if (res && res.path) {
+        return {
+          ...res,
+          origin: "下载",
+          downloadedByStudio: true,
+        };
+      }
+    } catch (e) {
+      log("权重深度检查回退: " + (e?.message || e));
+    }
+  }
+  // Pure-Node structural check when Python runtime isn't configured yet
+  if (quick.kind === "GPT") {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const sig = Buffer.alloc(4);
+      fs.readSync(fd, sig, 0, 4, 0);
+      assert(sig[0] === 0x50 && sig[1] === 0x4b, "不是有效的 PyTorch GPT 权重归档");
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return {
+    path: filePath,
+    name: quick.name,
+    kind: quick.kind,
+    version: guessed,
+    size: quick.size,
+    origin: "下载",
+    downloadedByStudio: true,
+  };
+}
+
+async function finalizeDownloadedPackage(jobMeta, producedFiles) {
+  storage.recordDownloadedFiles(producedFiles, jobMeta.id || "");
+  const detectedTool = detectAudioToolFromDir(
+    jobMeta.targetDir,
+    jobMeta.toolKey || "",
+  );
+  if (detectedTool) {
+    const summary = {
+      kind: "audioTool",
+      title: jobMeta.title,
+      toolKey: detectedTool.toolKey,
+      targetDir: detectedTool.dir,
+      weights: [],
+      characterPack: null,
+    };
+    send({ downloadCompleted: { jobId: jobMeta.id, ...summary } });
+    return summary;
+  }
+
+  const pths = producedFiles.filter((f) => ext(f) === "pth" && fs.existsSync(f));
+  const ckpts = producedFiles.filter((f) => ext(f) === "ckpt" && fs.existsSync(f));
+  const weights = [];
+
+  // 1. Inspect SoVITS (.pth) weights first so paired GPT (.ckpt) inherits authoritative version
+  let pairedVersion = "";
+  for (const pthFile of pths) {
+    const info = await inspectWeightSafe(pthFile, "v2");
+    if (info) {
+      weights.push(info);
+      if (!pairedVersion && info.version) pairedVersion = info.version;
+    }
+  }
+
+  // 2. Inspect GPT (.ckpt) weights, inheriting paired SoVITS version automatically
+  for (const ckptFile of ckpts) {
+    const quick = quickClassifyWeight(ckptFile);
+    const inherited = pairedVersion || quick?.guessedVersion || "v2";
+    const info = await inspectWeightSafe(ckptFile, inherited);
+    if (info) {
+      if (pairedVersion) info.version = pairedVersion;
+      weights.push(info);
+    }
+  }
+
+  // 3. Discover reference audios for 1-click character voice & emotion creation
+  const audioCandidates = producedFiles.filter(
+    (f) =>
+      ["wav", "flac", "mp3", "ogg", "m4a"].includes(ext(f)) && fs.existsSync(f),
+  );
+  const refs = [];
+  for (const af of audioCandidates) {
+    let dur = ext(af) === "wav" ? readWavDurationFast(af) : 0;
+    if (!dur) {
+      const engDir = engine();
+      if (fs.existsSync(p.join(engDir, "runtime", "python.exe"))) {
+        try {
+          const inf = await run({ op: "info", files: [af] }, true);
+          dur = inf?.[0]?.duration || 0;
+        } catch {}
+      }
+    }
+    // Keep 2.8-10.5s reference clips (or unknown duration if non-wav offline)
+    if (dur === 0 || (dur >= 2.8 && dur <= 10.5)) {
+      const hints = parseReferenceAudioHints(af);
+      refs.push({
+        ...hints,
+        duration: dur ? Number(dur.toFixed(2)) : 0,
+      });
+    }
+  }
+
+  let characterPack = null;
+  if (refs.length > 0 || weights.length > 0) {
+    const bestSovits = weights.find((w) => w.kind === "SoVITS");
+    const bestGpt = weights.find((w) => w.kind === "GPT");
+    if (refs.length > 0) {
+      const cleanName = String(jobMeta.title || "新角色")
+        .replace(/\.(zip|pth|ckpt)$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
+      characterPack = {
+        suggestedName: cleanName || "下载音色",
+        version: pairedVersion || weights[0]?.version || "v5turbo",
+        sovits: bestSovits?.path || "",
+        gpt: bestGpt?.path || "",
+        refs,
+      };
+    }
+  }
+
+  const summary = {
+    kind: "weights",
+    title: jobMeta.title,
+    targetDir: jobMeta.targetDir,
+    weights,
+    characterPack,
+    audioTool: null,
+  };
+  send({ downloadCompleted: { jobId: jobMeta.id, ...summary } });
+  return summary;
+}
+
+const downloadManager = createDownloadManager({
+  onUpdate: (jobs) => send({ downloads: jobs }),
+  onComplete: (job, files) => finalizeDownloadedPackage(job, files),
+});
+
+function defaultDownloadDir() {
+  const opt = options();
+  return opt.downloadDir || opt.models || p.join(data, "Models", "Downloads");
+}
+
 function bootstrap() {
   let s = get("state", null);
   if (!s) s = { voices: sample() };
@@ -1232,8 +1466,30 @@ function bootstrap() {
     ["large-v3-turbo", "faster-whisper-large-v3-turbo", "model.bin"],
     ["FRCRN", "speech_frcrn_ans_cirm_16k", "pytorch_model.bin"],
   ]) {
-    const dir = p.join(data, "Models", "Audio", name);
-    if (fs.existsSync(p.join(dir, file))) audioModels[key] = dir;
+    const candidates = [
+      s.asr?.[key],
+      key === "FRCRN" && s.opt?.frcrnDir,
+      key === "FRCRN" &&
+        s.media?.audioRoot &&
+        p.join(s.media.audioRoot, "speech_frcrn_ans_cirm_16k"),
+      p.join(data, "Models", "Audio", name),
+    ].filter(Boolean);
+    for (const dir of candidates) {
+      try {
+        if (fs.existsSync(p.join(dir, file))) {
+          audioModels[key] = dir;
+          break;
+        }
+      } catch {}
+    }
+  }
+  // Annotate previously downloaded models with downloadedByStudio flag
+  if (Array.isArray(s.models)) {
+    for (const m of s.models) {
+      if (m?.path && storage.isDownloadedFile(m.path)) {
+        m.downloadedByStudio = true;
+      }
+    }
   }
   const engDir = engine();
   const ffDirs = ffmpegSearchDirs(engDir);
@@ -1246,6 +1502,9 @@ function bootstrap() {
     service: state(),
     localApiToken: getOrCreateApiToken(),
     audioModels,
+    presets: PRESET_AUDIO_MODELS,
+    downloads: downloadManager.listJobs(),
+    defaultDownloadDir: defaultDownloadDir(),
     diagnostics: {
       hasEngine: fs.existsSync(p.join(engDir, "runtime", "python.exe")),
       hasFfmpeg: hasFfmpegInEnv(ffDirs),
@@ -1275,6 +1534,81 @@ const gpu = () =>
   );
 async function command(op, a, win) {
   switch (op) {
+    case "downloadDisk": {
+      const target = local(a || defaultDownloadDir());
+      return { dir: target, ...getDiskSpace(target) };
+    }
+    case "downloadInspect": {
+      const target = a?.targetDir ? local(a.targetDir) : defaultDownloadDir();
+      const cacheBase = p.join(data, "Cache");
+      assert(
+        target !== cacheBase && !within(cacheBase, target),
+        "下载目录不能选在临时缓存目录内",
+      );
+      return inspectManifest(a.url, {
+        hfMirror: !!a.hfMirror,
+        hfMirrorUrl: a.hfMirrorUrl || "",
+        proxy: a.proxy || "",
+        token: a.token || "",
+        targetDir: target,
+      });
+    }
+    case "downloadStart": {
+      const target = a?.targetDir ? local(a.targetDir) : defaultDownloadDir();
+      const cacheBase = p.join(data, "Cache");
+      assert(
+        target !== cacheBase && !within(cacheBase, target),
+        "下载目录不能选在临时缓存目录内",
+      );
+      return downloadManager.enqueueJob({
+        title: a.title,
+        targetDir: target,
+        subfolderName: a.subfolderName || "",
+        files: a.files || [],
+        presetId: a.presetId || "",
+        toolKey: a.toolKey || "",
+        autoUnpack: a.autoUnpack !== false,
+        token: a.token || "",
+        proxy: a.proxy || "",
+      });
+    }
+    case "downloadControl": {
+      const act = a?.action;
+      if (act === "pause") downloadManager.pauseJob(a.id);
+      else if (act === "resume") downloadManager.resumeJob(a.id);
+      else if (act === "cancel") downloadManager.cancelJob(a.id, true);
+      else if (act === "remove") downloadManager.removeFinishedJob(a.id);
+      return downloadManager.listJobs();
+    }
+    case "importLocalPack": {
+      const zipFile = checkFile(a.path, ["zip"]);
+      const destRoot = a.targetDir ? local(a.targetDir) : defaultDownloadDir();
+      const cacheBase = p.join(data, "Cache");
+      assert(
+        destRoot !== cacheBase && !within(cacheBase, destRoot),
+        "目标目录不能位于临时缓存内",
+      );
+      const packName = p
+        .basename(zipFile, ".zip")
+        .replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_")
+        .trim();
+      let unpackDir = p.join(destRoot, packName || "CharacterPack");
+      let idx = 1;
+      while (fs.existsSync(unpackDir)) {
+        idx++;
+        unpackDir = p.join(destRoot, `${packName || "CharacterPack"} (${idx})`);
+      }
+      const { extracted } = unpackSafeZip(zipFile, unpackDir);
+      assert(extracted.length > 0, "压缩包内未找到受支持的模型权重或参考音频");
+      return finalizeDownloadedPackage(
+        {
+          id: "local-" + randomUUID(),
+          title: packName || p.basename(zipFile),
+          targetDir: unpackDir,
+        },
+        extracted.map((x) => x.path),
+      );
+    }
     case "localApi": {
       if (a.action === "rotateToken") {
         return { token: rotateApiToken(), status: localApi.status() };
@@ -1472,10 +1806,14 @@ async function command(op, a, win) {
     case "trash": {
       const f = checkFile(a, types.weight);
       assert(
-        within(p.join(data, "Outputs"), f) || within(p.join(data, "Models"), f),
-        "仅支持回收内置作品目录或模型库内的文件",
+        within(p.join(data, "Outputs"), f) ||
+          within(p.join(data, "Models"), f) ||
+          storage.isDownloadedFile(f),
+        "仅支持回收内置目录或由声屿下载器记录的模型文件",
       );
-      return shell.trashItem(f);
+      await shell.trashItem(f);
+      storage.removeDownloadedFile(f);
+      return;
     }
     case "shortcut":
       return shell.writeShortcutLink(
@@ -1576,6 +1914,7 @@ module.exports = {
   setSend: (f) => (send = f),
   cleanup: async () => {
     watchPlayback(null);
+    await downloadManager.shutdown().catch(() => {});
     await localApi.stop().catch(() => {});
     const finishing = lifecycle.shutdown();
     if (!lifecycle.restoring) await cancel();

@@ -58,6 +58,8 @@ import {
   toast,
   save,
   bridge,
+  formatBytes,
+  importLocalCharacterPack,
 } from "./store";
 import {
   Box,
@@ -273,6 +275,25 @@ function Sidebar() {
         </Group>
       </div>
       <div className="pinned">
+        {u.downloads?.some((d: any) => d.status === "downloading") && (() => {
+          const activeDl = u.downloads.find((d: any) => d.status === "downloading");
+          const pct =
+            activeDl.totalBytes > 0
+              ? Math.min(100, Math.round((activeDl.downloadedBytes / activeDl.totalBytes) * 100))
+              : 0;
+          return (
+            <button
+              className="link status"
+              title="查看后台模型下载进度"
+              onClick={() => page(10)}
+            >
+              <i className="online" />
+              <span>
+                下载 {pct}% · {formatBytes(activeDl.speedBps)}/s
+              </span>
+            </button>
+          );
+        })()}
         <button
           className="link status"
           onClick={() => {
@@ -639,6 +660,8 @@ function App() {
         else if (n === 7 && /\.(jsonl?|list)$/i.test(files[0]))
           loadLabels(files[0]);
         else if (n >= 4 && n <= 8) importAudio(files);
+        else if (n === 10 && /\.zip$/i.test(files[0]))
+          void importLocalCharacterPack(files[0]);
         else if (n === 10 && /\.(pth|ckpt)$/i.test(files[0]))
           modal("导入权重", { importPath: files[0], modelV: "v2" });
       }}

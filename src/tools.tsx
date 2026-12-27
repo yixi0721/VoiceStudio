@@ -81,6 +81,7 @@ import {
   exportBox,
   cancel,
   extraWeights,
+  openModelDownloader,
 } from "./store";
 import {
   Icon,
@@ -639,6 +640,15 @@ export function ToolSide() {
             )
           )}
         </Box>
+      {!u.audioModels?.FRCRN && (
+        <button
+          className="outline"
+          onClick={() => openModelDownloader("speech_frcrn_ans_cirm_16k")}
+        >
+          <Download />
+          一键获取 FRCRN 神经网络降噪模型
+        </button>
+      )}
         <h3>音频输出</h3>
         <Box>
           <Output o={o} />
@@ -780,6 +790,23 @@ export function ToolSide() {
                 (a.size === "large-v3-turbo" ? " · 1.62 GB" : " · 预留 4 GB"),
             }[a.asr]}
       </small>
+      {a.asr !== "达摩" && !a.asrDir && (
+        <button
+          className="outline"
+          onClick={() =>
+            openModelDownloader(
+              a.asr === "SenseVoice"
+                ? "SenseVoiceSmall"
+                : a.asr === "Fun-ASR-Nano"
+                  ? "Fun-ASR-Nano-2512"
+                  : "faster-whisper-large-v3-turbo",
+            )
+          }
+        >
+          <Download />
+          去下载器一键获取该识别模型
+        </button>
+      )}
     </>
   );
 }

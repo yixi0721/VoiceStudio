@@ -66,6 +66,12 @@ function openStorage(dbPath) {
       exp TEXT,
       payload TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS downloaded_files(
+      norm_path TEXT PRIMARY KEY,
+      raw_path TEXT NOT NULL,
+      job_id TEXT,
+      created_at INTEGER NOT NULL
+    );
   `);
 
   const stmtGetSetting = db.prepare("SELECT v FROM settings WHERE k=?");
@@ -384,7 +390,42 @@ function openStorage(dbPath) {
           newEsc,
         );
       }
+      db.prepare(
+        "UPDATE downloaded_files SET raw_path = replace(raw_path, ?, ?), norm_path = lower(replace(raw_path, ?, ?))",
+      ).run(oldPrefix, newPrefix, oldPrefix, newPrefix);
     });
+  }
+
+  function normFileKey(filePath) {
+    return String(filePath || "").trim().replace(/\//g, "\\").toLowerCase();
+  }
+
+  function recordDownloadedFiles(paths, jobId = "") {
+    if (!Array.isArray(paths) || !paths.length) return;
+    const now = Date.now();
+    const ins = db.prepare(
+      "INSERT OR REPLACE INTO downloaded_files(norm_path, raw_path, job_id, created_at) VALUES (?, ?, ?, ?)",
+    );
+    inTx(() => {
+      for (const f of paths) {
+        if (typeof f !== "string" || !f.trim()) continue;
+        ins.run(normFileKey(f), f, String(jobId || ""), now);
+      }
+    });
+  }
+
+  function isDownloadedFile(filePath) {
+    if (typeof filePath !== "string" || !filePath.trim()) return false;
+    return !!db
+      .prepare("SELECT 1 FROM downloaded_files WHERE norm_path = ?")
+      .get(normFileKey(filePath));
+  }
+
+  function removeDownloadedFile(filePath) {
+    if (typeof filePath !== "string" || !filePath.trim()) return;
+    db.prepare("DELETE FROM downloaded_files WHERE norm_path = ?").run(
+      normFileKey(filePath),
+    );
   }
 
   function checkpoint() {
@@ -403,6 +444,9 @@ function openStorage(dbPath) {
     saveFull,
     saveSlices,
     replacePaths,
+    recordDownloadedFiles,
+    isDownloadedFile,
+    removeDownloadedFile,
     checkpoint,
     close,
   };
