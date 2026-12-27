@@ -92,3 +92,21 @@ test("subtitles.ts generates accurate reverse SRT for rhythm-timed and batch wor
   assert.ok(batchSrt.includes("1\n00:00:00,000 --> 00:00:01,200\n早上好！"));
   assert.ok(batchSrt.includes("2\n00:00:01,500 --> 00:00:03,300\n欢迎来到声屿。"));
 });
+
+test("full React application bundles cleanly in production mode via esbuild", () => {
+  const r = esbuild.buildSync({
+    entryPoints: [path.join(__dirname, "..", "src/index.tsx")],
+    bundle: true,
+    minify: true,
+    write: false,
+    outdir: path.join(__dirname, "..", "dist-check"),
+    loader: { ".svg": "dataurl" },
+    jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"production"' },
+  });
+  const js = r.outputFiles.find((f) => f.path.endsWith(".js"));
+  const css = r.outputFiles.find((f) => f.path.endsWith(".css"));
+  assert.ok(js && js.text.length > 50000);
+  assert.ok(css && css.text.length > 20000);
+  assert.ok(js.text.includes("historyRemovalFiles"));
+});

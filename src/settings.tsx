@@ -1276,7 +1276,7 @@ export function SettingsPage() {
         )}
         {u.mainTab === 5 && (
           <>
-            <h2>声屿 VoiceStudio 1.2.1</h2>
+            <h2>声屿 VoiceStudio 1.3.0</h2>
             <p>
               GPT-SoVITS V5 · {u.gpu[0]} · {u.gpu[2]} MiB
             </p>

@@ -1,8 +1,8 @@
 ﻿[Setup]
 AppId=VoiceStudio.ShengYu
 AppName=声屿 VoiceStudio
-AppVersion=1.2.1
-VersionInfoVersion=1.2.1.0
+AppVersion=1.3.0
+VersionInfoVersion=1.3.0.0
 DefaultDirName={localappdata}\Programs\VoiceStudio
 PrivilegesRequired=lowest
 OutputDir=outputs

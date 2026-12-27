@@ -9,16 +9,16 @@
 |模块|职责|
 |---|---|
 |src/main.cjs、preload.cjs|单实例、托盘、窗口记忆、导航限制、沙箱隔离和 IPC。渲染器没有 Node 权限|
-|src/host.cjs|SQLite WAL 键值表、受控文件选择、进程调度、服务探针、日志、备份和迁移|
-|src/store.ts|跨页面状态、草稿、播放器、波形、持久化与任务通知|
+|src/host.cjs、storage.cjs、local-api.cjs|多表 SQLite WAL 存储与增量切片保存、环境与 FFmpeg 自动探测、常驻 NDJSON Python Sidecar 调度、文件保护及默认关闭的 127.0.0.1 受控 OpenAI 兼容 API|
+|src/store.ts、lexicon.ts、subtitles.ts|跨页面状态、脏切片持久化、多配音工程、发音词典预览、多候选抽卡切换及反向 SRT 字幕生成|
 |src/index.tsx、ui.css、widgets.tsx|三栏布局、标题栏、主题、字段与弹窗|
 |src/interaction.tsx、motion.css|主题与系统设置、导航高亮、专注、快捷键、音色快选、生成状态、材质和动效变量|
 |src/playback.tsx、samples.js|播放器、可拖动波形、试听控制和采样归约 Web Worker|
 |src/library.tsx、tools.tsx、settings.tsx|批量、音色、历史、音频、训练、模型与系统设置|
-|backend/common.py、worker.py|只使用原版 runtime 的 Python，读取 stdin JSON。stdout 的 @studio 行返回 progress、error 或 result。普通行进入本机日志|
-|backend/service.py|在本机回环启动原版标准或快速推理脚本，隔离 weight.json、tts_infer.yaml，注入已登记的模型选项|
-|backend/speech.py|校验输入，按 Gradio 服务类型选择 19/23 参数，同步切换权重，分段和收集文件|
-|backend/media.py、denoise.py|FFmpeg、切分、UVR、FRCRN、语音识别。FRCRN 直接调用整合包内的 ModelScope 网络，避免加载会尝试联网的完整 pipeline|
+|backend/common.py、worker.py|只使用原版 runtime 的 Python，支持单次 stdin JSON 与 `--daemon` 常驻 NDJSON 模式，缓存 WAV 时长探测。stdout 的 @studio 行返回 progress、error 或 result|
+|backend/service.py、adapters.py|在本机回环启动原版标准或快速推理脚本，隔离 weight.json、tts_infer.yaml；通过 EngineAdapter 适配 Gradio 动态参数、GPT-SoVITS api_v2 与本地 OpenAI 兼容 TTS 服务|
+|backend/speech.py、lexicon.py、verify_tts.py|发音词典与文本规范化前处理、角色多情绪参考槽位解析、多候选抽卡及本地 CPU ASR 合成质检与自动重抽|
+|backend/media.py、denoise.py|FFmpeg 双遍线性 EBU R128 响度归一化、人声后期效果链、切分、UVR、FRCRN、语音识别与数据集自动化音频体检|
 |backend/training.py、gpt_train.py|按原版配置生成、执行特征及训练进程。GPT 通过 Lightning Callback 记录真实 Loss。SoVITS 取原版日志损失数组首项，LoRA 取 CFM Loss。不能跨路线比较数值|
 |scripts/audit.py、tests/|控件静态清单和本机验收脚本。测试样本是系统语音。不要对正式用户数据库运行 seed.cjs|
 
@@ -48,7 +48,7 @@ App 和 Sidebar 组织窗口与分组。NavControls、ThemeSwitcher、VoiceSelec
 - trainCheck 只校验已有训练素材与特征。训练后在 finally 刷新本地权重，恢复原服务和已知模型。未使用的服务不会因训练启动。遇到端口冲突或启动失败，将恢复记录留在 SQLite 中供用户重试。退出时优先遵从释放声屿引擎的个人设置。升级时单次参数 --keep-inference-offline 保持原本关闭的会话，不修改自动启动偏好。
 - 在独立的干净构建目录，执行 node --test tests/engine-lifecycle.test.cjs。Windows 桌面回归见 tests/engine-release.ps1 的 success、cancel、smoke 和 tests/engine-original.ps1 的 Original 参数。使用独立测试端口和示例音频。原版核验测试以单独的 TEMP 和配置目录引用现有模型与运行环境。每次重跑请使用空测试目录，不要在生产安装路径注入 QA 驱动。
 
-SQLite 位于 Data\Database\studio.db，settings 表保存窗口和工作区 JSON 快照。更新先反映到 React，随后延迟写入。任务自己的参数通过快照传入。Data\Voices、Covers、Outputs、Datasets、Training、Models、Logs、Backups、Cache 分开。模型目录的 Audio 存放额外基础权重，默认不重复打包和备份。普通导出重名自动编号。用户自选外部路径保留原引用。原版权重、模型和脚本不打包。不要清理用户指定的输出目录。
+SQLite 位于 Data\Database\studio.db。1.3 起由 `storage.cjs` 自动将历史单行 `settings('state')` 无损迁移至规范化多表（`voices`、`history`、`queue_items`、`dataset_rows`、`dataset_projects`、`voiceover_projects`、`lexicon_rules`、`training_runs` 及轻量 `coreState`），日常编辑按脏切片增量落盘，同时保持对 `host.get("state")` / `host.put("state")` 的完整兼容。Data\Voices、Covers、Outputs、Datasets、Training、Models、Logs、Backups、Cache 分开。模型目录的 Audio 存放额外基础权重，默认不重复打包和备份。普通导出重名自动编号。用户自选外部路径保留原引用。原版权重、模型和脚本不打包。不要清理用户指定的输出目录。
 
 ## 本机重建
 
